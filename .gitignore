@@ -1,0 +1,42 @@
+# --- Data (raw downloads, caches, processed corpora, locked eval sets) ---
+astro-data/data/
+data/
+
+# --- uv / Python virtual environments ---
+.venv/
+venv/
+.python-version.local
+# NOTE: uv.lock and pyproject.toml are intentionally tracked
+
+# --- Python build / cache artifacts ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Model / tokenizer / HF caches ---
+.cache/
+hf_cache/
+*.bin
+*.bsp
+*.safetensors
+
+# --- Notebooks ---
+.ipynb_checkpoints/
+
+# --- Secrets / local config ---
+.env
+.env.*
+config.local.yaml
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
