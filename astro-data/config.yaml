@@ -1,0 +1,80 @@
+# Quasar (V0) data pipeline config.
+# Put personal overrides (e.g. your real contact email) in config.local.yaml (git-ignored);
+# it is deep-merged on top of this file.
+
+project:
+  name: "Quasar"          # Quite Unhinged Answers about Stars, Asteroids & Rocks (subject to change)
+  version: "V0"
+  repo_url: "https://github.com/AryanKulkarni11042005/CosmothonV1"
+
+http:
+  contact_email: "CHANGE_ME@example.com"   # placeholder; set the real one in config.local.yaml (git-ignored)
+  user_agent: "Quasar-data-bot/0.1 (astronomy SLM research; +{repo_url}; contact: {contact_email})"
+  min_interval_s: 1.0        # max 1 request/sec per domain
+  max_retries: 5
+  backoff_base_s: 2.0
+  timeout_s: 60
+
+paths:
+  raw: "data/raw"
+  processed: "data/processed"
+  eval_locked: "data/eval_locked"
+  reports: "reports"
+  figures: "reports/figures"
+
+tokenizer:
+  name: "Qwen/Qwen3.5-2B"
+
+sources:
+  orbit:
+    repo: "ericmofre23/ORBIT-Astro"
+    file: "1B.jsonl"
+    max_docs: 150000
+    sample_docs: 200
+    license: "Apache-2.0"
+    upstream_license: "ODC-By-1.0 (FineWeb-Edu)"
+  nasa:
+    base_url: "https://science.nasa.gov"
+    max_pages: 3000
+    sample_pages: 10
+    license: "NASA media usage guidelines (generally not copyrighted; third-party content excluded)"
+  wikipedia:
+    api_url: "https://en.wikipedia.org/w/api.php"
+    root_categories: [Astronomy, Planets, Stars, Galaxies, Nebulae, Exoplanets, Space telescopes,
+                      Spacecraft, Amateur astronomy, Astrophotography, Telescopes, Constellations,
+                      Solar System]
+    depth: 2
+    max_articles: 10000
+    sample_articles: 20
+    license: "CC BY-SA 4.0"
+  arxiv:
+    repo: "librarian-bots/arxiv-metadata-snapshot"
+    category_prefix: "astro-ph"
+    min_update_date: "2020-01-01"
+    max_docs: 60000
+    sample_docs: 200
+    license: "CC0-1.0 (metadata)"
+  general_chat:
+    repo: "HuggingFaceTB/smol-smoltalk"
+    n_rows: 1000
+    seed: 42
+    license: "Apache-2.0"
+  skyfield:
+    ephemeris: "de421.bsp"
+    max_magnitude: 3.5
+  openngc:
+    github_repo: "mattiaverga/OpenNGC"
+    messier_all: true
+    ngc_max_magnitude: 10.0
+    license: "CC BY-SA 4.0"
+  astrobench:
+    repo: "AstroMLab/Astrobench_MCQ_v1_Public"
+  astroqa:
+    figshare_article: 28235639
+    api_url: "https://api.figshare.com/v2/articles/28235639"
+    language_tag: "EN"
+
+inspect:
+  n_records: 5
+  max_value_chars: 200
+  max_eval_file_mb: 50

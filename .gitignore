@@ -1,6 +1,8 @@
 # --- Data (raw downloads, caches, processed corpora, locked eval sets) ---
 astro-data/data/
 data/
+# Versioned data releases (shared via private HF repos, never git)
+releases/
 
 # --- uv / Python virtual environments ---
 .venv/
