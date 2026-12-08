@@ -346,7 +346,48 @@ def inspect_nasa(cfg, sess, n, maxlen):
     return out
 
 
+def inspect_hyg(cfg, sess, n, maxlen):
+    c = cfg["sources"]["hyg"]
+    api = f"https://api.github.com/repos/{c['github_repo']}"
+    repo = sess.get(api, respect_robots=False).json()
+    br = repo["default_branch"]
+    print(f"  repo license (GitHub API): {(repo.get('license') or {}).get('spdx_id')}  default branch: {br}")
+    tree = sess.get(f"{api}/git/trees/{br}", {"recursive": "1"}, respect_robots=False).json()
+    blobs = [t for t in tree["tree"] if t["type"] == "blob"]
+    for t in blobs:
+        if t["path"].lower().endswith((".csv", ".gz", ".md", ".txt")) or "licen" in t["path"].lower():
+            print(f"     {t.get('size', 0) / 1e6:>8.2f} MB  {t['path']}")
+    out = {"license_api": (repo.get("license") or {}).get("spdx_id"), "branch": br,
+           "files": [{"path": t["path"], "size_mb": t.get("size", 0) / 1e6} for t in blobs], "readmes": {}}
+    for t in blobs:
+        p = t["path"]
+        if p.lower().endswith(".md") or "licen" in p.lower():
+            txt = sess.get(f"https://raw.githubusercontent.com/{c['github_repo']}/{br}/{p}", respect_robots=False).text
+            hits = [l.strip() for l in txt.splitlines()
+                    if any(w in l.lower() for w in ("license", "licence", "cc by", "cc-by", "creative commons", "attribution", "sharealike"))]
+            print(f"\n  {p} license lines: {hits[:10]}")
+            out["readmes"][p] = hits[:20]
+    return out
+
+
+def inspect_wiki_dump(cfg, sess, n, maxlen):
+    c = cfg["sources"]["wikipedia"]
+    from huggingface_hub import HfApi
+    files = [f for f in hf_files(c["dump_repo"]) if f["path"].startswith(c["dump_config"] + "/")]
+    print(f"  config {c['dump_config']}:")
+    print_files(files, limit=10)
+    recs = hf_stream(c["dump_repo"], 3, name=c["dump_config"], split="train")
+    for r in recs:
+        r["text"] = r["text"][:300]
+    info = HfApi().dataset_info(c["dump_repo"])
+    return {"files": files, "total_mb": sum(f["size_mb"] for f in files),
+            "card_license": (info.card_data or {}).get("license"),
+            "records": show("first records (text truncated to 300)", recs, maxlen)}
+
+
 INSPECTORS = {
+    "hyg": inspect_hyg,
+    "wiki_dump": inspect_wiki_dump,
     "tokenizer": inspect_tokenizer,
     "orbit": inspect_orbit,
     "nasa": inspect_nasa,

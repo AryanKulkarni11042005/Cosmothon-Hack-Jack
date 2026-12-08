@@ -31,12 +31,35 @@ sources:
     file: "1B.jsonl"
     max_docs: 150000
     sample_docs: 200
+    label_pool_docs: 200       # first N raw docs dumped for hand labelling
+    filters:                   # chosen on 60 hand-labelled docs (labels/orbit_labels.csv); see DECISIONS.md
+      min_chars: 200
+      min_lang_conf: 0.65
+      min_kw_density: 1.9      # AUC 0.805; score (0.692) and model_output (0.671) separated worse -> unused
+      min_score: null
+      min_model_output: null
+      blocklist_regex: "\\b(electric universe|thunderbolts|plasma cosmology)"   # pseudoscience; 'astrolog*' NOT blocked (hits real history docs)
     license: "Apache-2.0"
     upstream_license: "ODC-By-1.0 (FineWeb-Edu)"
   nasa:
     base_url: "https://science.nasa.gov"
     max_pages: 3000
     sample_pages: 10
+    # Fill the cap in this order (WordPress sub-sitemap types wp-sitemap-posts-<type>-N.xml).
+    group_priority: [topic, mission, exoplanet, page, post]
+    # Per-group page quotas (sum = max_pages). Quota a group cannot fill spills over to `topic`. (D7)
+    group_quota: {topic: 1500, mission: 800, exoplanet: 300, page: 200, post: 200}
+    spill_group: topic
+    # First URL path segment rules. deny always wins. allow applies to topic/page/post groups;
+    # single-segment topic/page URLs (e.g. /moon/, /parker-solar-probe/) are kept unless denied.
+    path_deny: [researchers, biological-physical, earth-science, earth, climate-change, about-us, privacy,
+                accessibility-statement, stories, reference, centers-and-facilities, directorates, science-research,
+                get-involved, photojournal, audio, uncategorized, humans-in-space, people, sciact-team, heat, stma,
+                resource, event]
+    path_allow: [solar-system, sun, moon, mercury, venus, mars, jupiter, saturn, uranus, neptune, dwarf-planets,
+                 pluto, comets, asteroids, meteors-meteorites, learn, universe, exoplanets, astrophysics,
+                 heliophysics, planetary-science, skywatching, missions, learning-resources, mission,
+                 exoplanet-catalog, feature, image-article]
     license: "NASA media usage guidelines (generally not copyrighted; third-party content excluded)"
   wikipedia:
     api_url: "https://en.wikipedia.org/w/api.php"
@@ -47,11 +70,14 @@ sources:
     max_articles: 10000
     sample_articles: 20
     license: "CC BY-SA 4.0"
+    # Titles AND text from the MediaWiki API (TextExtracts, 1 article/request at 1 req/s). See DECISIONS D6.
+    checkpoint_every: 100
   arxiv:
     repo: "librarian-bots/arxiv-metadata-snapshot"
     category_prefix: "astro-ph"
-    min_update_date: "2020-01-01"
-    max_docs: 60000
+    min_update_date: "2020-01-01"   # applied to versions[0].created (first-version date), see DECISIONS D3
+    max_docs: 30000                 # lowered from 60k: beginner focus, lowest-priority source (D3)
+    max_transfer_gb: 2.5            # approved ceiling; the fetcher stops and reports if it would exceed this
     sample_docs: 200
     license: "CC0-1.0 (metadata)"
   general_chat:
@@ -61,6 +87,8 @@ sources:
     license: "Apache-2.0"
   skyfield:
     ephemeris: "de421.bsp"
+  hyg:                       # replaces Hipparcos (CDS /ftp/cats outage, 2026-12-08)
+    github_repo: "astronexus/HYG-Database"
     max_magnitude: 3.5
   openngc:
     github_repo: "mattiaverga/OpenNGC"
