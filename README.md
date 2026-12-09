@@ -13,6 +13,8 @@ beginners (Qwen3.5-2B + bf16 LoRA, FAISS RAG, Skyfield tools). *Name subject to 
 |---|---|
 | [`Plan.md`](Plan.md) | The build plan from data to demo: RAG, tools, SFT data, training, eval, app |
 | [`CLAUDE.md`](CLAUDE.md) | Project context, hard rules, repo ids and shared training settings |
+| [`CONTRACTS.md`](CONTRACTS.md) | SFT conversation format, tool definitions (`tools_v1`), token budget |
+| [`training/gcp/README.md`](training/gcp/README.md) | Training the 2B on a GCP L4 VM, step by step |
 | [`astro-data/DATA_CARD.md`](astro-data/DATA_CARD.md) | What is in the corpus: sources, licenses, counts, known limitations |
 | [`astro-data/reports/EDA_REPORT.md`](astro-data/reports/EDA_REPORT.md) | The analysis: lengths, topics, reading level, duplicates, contamination, findings, recommendations |
 | [`DECISIONS.md`](DECISIONS.md) | Every data decision and the reason for it |

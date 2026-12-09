@@ -39,15 +39,16 @@ We train **two sizes on the same data with the same settings**, so the only diff
 | Base model | `Qwen/Qwen3.5-0.8B` | `Qwen/Qwen3.5-2B` |
 | Target devices | **Phone + PC** | **PC** |
 | Expected GGUF size (Q4_K_M) | ~0.6 GB | ~1.5 GB |
-| LoRA training VRAM (bf16/fp16 LoRA, Unsloth) | ~3 GB | ~5 GB |
-| Where it trains | **Kaggle T4 (16 GB)** | **Kaggle T4 (16 GB)** |
+| LoRA training VRAM (bf16 LoRA, Unsloth) | ~3 GB | ~5 GB |
+| Where it trains | **Local RTX 3050 4 GB (bf16)** | **GCP VM, 1× NVIDIA L4 24 GB (bf16)** |
 
 ### Hardware notes (important)
 
-- **Both models train on Kaggle T4** (2×T4, ~30 GPU-h/week) with identical settings. Local GPUs are for **smoke tests and running GGUFs only**: 4 GB can't fit the 2B (bf16 LoRA ≈ 5 GB), and **QLoRA (4-bit) is not recommended for Qwen3.5** because of higher quantization error.
-- **RTX 20-series and T4 (Turing) have no bf16 support.** For Qwen3.5, Unsloth then trains in **float32** instead of fp16 (fp16 gives NaN gradients in Qwen3.5's GDN layers), which needs more memory and is slower. On a 30-series card (Ampere), training uses **bf16**. Unsloth picks this automatically if we use `bf16=is_bf16_supported(), fp16=not is_bf16_supported()`.
-- Local smoke tests on 4 GB (0.8B only): batch size 1, gradient accumulation 16, `use_gradient_checkpointing="unsloth"`. If a smoke test runs out of memory, lower its sequence length (1024) and note it. Real runs never use smaller settings.
-- Qwen3.5 needs **transformers v5**. The first training steps on T4/Turing can look slow while Qwen3.5's custom kernels compile. That's normal.
+- **Quasar (2B) trains on a GCP Compute Engine VM** (`instance-20261209-182822`: g2-standard-4, 1× NVIDIA L4 24 GB, asia-southeast1-c, 100 GB disk, Deep Learning on Linux image with PyTorch + CUDA 12; stopped when not in use), headless via `training/gcp/run_train.sh`; step-by-step in `training/gcp/README.md`. **Quasar-Mini (0.8B) trains on the local RTX 3050 4 GB.** Settings and data are identical (DECISIONS D36).
+- **Both GPUs support bf16** (L4 is Ada, RTX 3050 is Ampere), so both models train in **bf16** and the precision is the same for both: only model size differs, which strengthens the comparison. 4 GB can't fit the 2B (bf16 LoRA ≈ 5 GB), and **QLoRA (4-bit) is not recommended for Qwen3.5** because of higher quantization error.
+- **Kaggle T4 is a fallback only.** The T4 (Turing) has no bf16, so Unsloth trains Qwen3.5 in **float32** there (fp16 gives NaN gradients in its GDN layers): slower, more memory, and a precision mismatch with the bf16 runs (D33).
+- On 4 GB (0.8B): batch size 1, gradient accumulation 16, `use_gradient_checkpointing="unsloth"`; measured 2.37 GB reserved at 3072 tokens. If a smoke test runs out of memory, lower its sequence length (1024) and note it. Real runs never use smaller settings: if the 0.8B doesn't fit locally, it moves to the L4.
+- Qwen3.5 needs **transformers v5**. The first training step is slower while Qwen3.5's custom kernels compile (measured on the RTX 3050: 54 s, then 41 s per step). That's normal.
 - If Unsloth won't install natively on Windows, use **WSL2**.
 
 ---
@@ -141,20 +142,20 @@ Run the eval on **untouched** Qwen3.5-0.8B and Qwen3.5-2B. Without a baseline, w
 
 ### Step 5: Fine-tuning
 
-Same settings for both models. Only the base model and the precision (bf16, or float32 on T4, depending on GPU) differ.
+Same settings and the same precision (bf16) for both models. Only the base model (and the GPU it runs on) differ.
 
 | Setting | Value |
 |---|---|
-| Method | **LoRA in bf16/fp16 (not QLoRA)** with Unsloth |
+| Method | **LoRA in bf16 (not QLoRA)** with Unsloth |
 | LoRA rank / alpha / dropout | r = 16, alpha = 16, dropout = 0 |
 | Target modules | q, k, v, o, gate, up, down projections |
 | Learning rate | 2e-4, cosine schedule, ~3% warmup |
 | Epochs | 2 (stop early if validation loss rises) |
 | Effective batch | 16 (batch 1 × gradient accumulation 16) |
-| Max sequence length | 2048 (the 1024 fallback is for local smoke tests only; real runs that hit memory limits move to Kaggle) |
+| Max sequence length | 3072 or 2048, decided by the memory probe on the L4 (DECISIONS D34), same for both; the 1024 fallback is for smoke tests only |
 | Loss | **On assistant tokens only** (don't train on the user/tool text) |
 | Thinking mode | Off (Qwen3.5 small models default to off; keep it that way) |
-| Checkpoints | Every ~200 steps, pushed to the HF model repo (Kaggle sessions can disconnect) |
+| Checkpoints | Every ~200 steps, pushed to the HF model repo (a VM or session can stop; runs resume from the last one) |
 
 **After training, sanity-check before anything else:** chat with it for 10 minutes. Does it still say hello normally? Does it call tools? Does it say "I'm not sure" when it should?
 
@@ -227,7 +228,7 @@ Adjust the dates to our actual deadline. The order matters more than the exact h
 |---|---|---|
 | **Tonight** | RAG index built; tools working and tested; `CONTRACTS.md` written; baselines run on both base models; SFT generation started on Kaggle/Colab | recall@5 reported; baseline scores in `runs.md` |
 | **Day 2, morning** | `sft_v1` finished, quality-checked, decontaminated, published | row counts + decontamination report |
-| **Day 2, daytime** | **Both models training in parallel on Kaggle** (two accounts or two sessions); FastAPI + React skeleton running against the *base* GGUF | training loss curves; app answers a question end to end |
+| **Day 2, daytime** | **Both models training in parallel**: 2B on the GCP L4 VM, 0.8B on the local RTX 3050; FastAPI + React skeleton running against the *base* GGUF | training loss curves; app answers a question end to end |
 | **Day 2, evening** | GGUF exports (Q4/Q8); swap fine-tuned models into the app; Point & Ask working | app runs on the fine-tuned models |
 | **Day 3, morning** | Full eval table for both models; size/speed benchmarks incl. phone | all tables filled |
 | **Day 3, midday** | **Feature freeze.** Only fixes from here | — |
@@ -239,8 +240,10 @@ Adjust the dates to our actual deadline. The order matters more than the exact h
 
 | Risk | Fallback |
 |---|---|
-| Out of memory | Local smoke test: lower max sequence length to 1024 → LoRA rank 8. Real run: move to Kaggle T4, never to smaller settings (both models must share settings) |
-| Kaggle session disconnects mid-training | Checkpoints every ~200 steps, pushed to the HF model repo; resume from the last one |
+| Out of memory | Smoke test: lower max sequence length to 1024 → LoRA rank 8. Real run: move to the L4 (the 0.8B too), never to smaller settings (both models must share settings) |
+| VM stops or SSH drops mid-training | Run inside tmux; checkpoints every ~200 steps pushed to the HF model repo; rerun the same command to resume from the last one |
+| GCP: no L4 quota or `ZONE_RESOURCE_POOL_EXHAUSTED` | Request quota / retry, or another asia-southeast1 zone (`training/gcp/README.md`); last resort Kaggle T4 (float32, so note the precision difference) |
+| GPU VM left running | Budget alert; `run_train.sh --shutdown` powers the VM off after the run; delete the VM when done |
 | SFT generation too slow | Ship with ~3,000 high-quality examples instead of 8,000; quality matters more than volume for LoRA |
 | Fine-tuned model is worse than base on general chat | More smol-smoltalk in the mix, fewer epochs, lower learning rate |
 | Tool calls not parsed by llama-server | Check `--jinja` and `--reasoning off`; confirm training used Qwen3.5's native XML tool format |

@@ -1,7 +1,7 @@
 # CONTRACTS: Quasar data and tool formats
 
 > **Status: v1.1 (2026-12-09).** v1.1 adds the `Current local time` and optional `User location` lines to the system
-> message and the ask-for-location rule (§3). `max_seq_len` is decided by a Kaggle memory probe (§7). Anything built
+> message and the ask-for-location rule (§3). `max_seq_len` is decided by a memory probe on the GCP L4 (§7). Anything built
 > against these formats uses them exactly. Changes need a version bump here and a line in `DECISIONS.md`.
 
 This file fixes the formats that several people build against at once:
@@ -355,12 +355,13 @@ seed 42; time and location lines included):
   padding). (a) has ~17% more tokens per grounded example than (b) (2,451 vs 2,100); across the expected mix
   (70% context examples, 10% multi-turn, 20% tool) that is **~14% more tokens per epoch, so roughly +15–20% training
   time** including attention's extra cost at longer lengths. About 15M tokens per epoch for 6,500 examples under (a)
-  vs 13M under (b). Absolute hours are measured on the first Kaggle run.
-- **Memory:** 3072 with Unsloth gradient checkpointing should fit a T4 (16 GB) for both sizes; confirmed on the
-  first Kaggle run. Local 4 GB smoke tests use 1024 (CLAUDE.md rule 8).
+  vs 13M under (b). Absolute hours are projected by the memory probe and measured on the first full run.
+- **Memory:** both models train in bf16 (DECISIONS D36). The 2B runs on the L4 (24 GB); the 0.8B on the local RTX 3050
+  measured 2.37 GB reserved of 4.29 GB at 3072 tokens (full-length worst case, runs.md).
 
-**Decision rule (team, 2026-12-09):** run the notebook's memory probe on Kaggle (`MEMORY_PROBE = True`: Qwen3.5-2B,
-3072-token sequences, 3 optimizer steps of 16 sequences each, float32 path). If the T4's peak reserved memory leaves **≥ ~2 GB headroom**, use
+**Decision rule (team, 2026-12-09; GPU updated 2026-12-10):** run the memory probe on the 2B's training GPU, the
+**GCP L4 (24 GB, bf16)**: `training/gcp/run_train.sh --model 2b --mode probe` (Qwen3.5-2B, 3072-token sequences,
+3 optimizer steps of 16 sequences each). If the L4's peak reserved memory leaves **≥ ~2 GB headroom**, use
 **3072 for both models** with 512-token chunks, k=3. If not, use **2048 for both** with the chunking that fits
 (above). One config value (`MAX_SEQ_LEN`) in the notebook; the result is recorded here, in CLAUDE.md and in
 DECISIONS.md (D34).
@@ -394,12 +395,13 @@ last-updated date shown).
 - Their 0.8B and 2B notebooks are the **Vision** notebooks (F7); the guide has no separate text-only recipe for
   these sizes. Plan: load as in their SFT example and train **language layers only**, vision frozen; the smoke run
   confirms this works.
-- VRAM for bf16 LoRA: 0.8B ≈ 3 GB, 2B ≈ 5 GB. QLoRA not recommended. Slow first steps on T4 while Triton kernels
-  compile.
+- VRAM for bf16 LoRA: 0.8B ≈ 3 GB, 2B ≈ 5 GB. QLoRA not recommended. Slow first steps while Triton kernels compile
+  ("especially on T4 GPUs"; T4 is only our fallback).
 - Export: `save_pretrained_gguf(dir, tokenizer, quantization_method="q4_k_m")` (also `"q8_0"`),
   `push_to_hub_gguf(...)`, `save_pretrained_merged(..., save_method="merged_16bit")`.
-- **Version freeze:** the notebook prints the resolved versions; after the smoke run they are frozen into
-  `requirements-kaggle.txt`, and **both models install from that exact file**.
+- **Version freeze:** the resolved versions are frozen in `training/requirements-train.txt`, and **both models install
+  from that exact file** (GCP VM via `run_train.sh`, Kaggle fallback via the notebook). Every install keeps the machine
+  image's own torch/torchvision/torchaudio (pip constraints) and fails if CUDA is missing or torch changed.
 
 ---
 
@@ -413,7 +415,7 @@ last-updated date shown).
 | Q4 | General-chat rows are rendered with tools present |
 | Q5 | Multiple tool calls in one turn allowed, ≤ 5% of tool examples; llama-server parsing is tested (§11) |
 | Q6 | v1.1: `Current local time` always in the system message, `User location` when known; sky questions without a known location ask for it (§3) |
-| Pending | `max_seq_len` (§7): decided by the Kaggle memory probe |
+| Pending | `max_seq_len` (§7): decided by the memory probe on the GCP L4 |
 
 ---
 
