@@ -5,6 +5,7 @@ local RTX 3050 (bf16). Kaggle is only a fallback. Decisions: `DECISIONS.md` D36.
 
 | | |
 |---|---|
+| Project (`PROJECT_ID`) | `vm-compute-503317` |
 | VM name (`VM_NAME`) | `instance-20261209-182822` |
 | Zone (`ZONE`) | `asia-southeast1-c` (region `asia-southeast1`; project quota there: 1 L4) |
 | Machine | `g2-standard-4` (1× NVIDIA L4 24 GB) |
@@ -12,7 +13,7 @@ local RTX 3050 (bf16). Kaggle is only a fallback. Decisions: `DECISIONS.md` D36.
 | Image | Deep Learning on Linux, PyTorch + CUDA 12 (created in the console) |
 | Code branch | **`aryan-branch`** (all training code lives there) |
 
-In the commands below, replace `VM_NAME`, `ZONE` and `PROJECT_ID`, e.g. `VM_NAME=instance-20261209-182822`.
+In the commands below, replace `VM_NAME`, `ZONE` and `PROJECT_ID` with the values above.
 
 ## Money
 
@@ -31,13 +32,14 @@ In the commands below, replace `VM_NAME`, `ZONE` and `PROJECT_ID`, e.g. `VM_NAME
 
 ```bash
 # on your laptop
+gcloud config set project vm-compute-503317          # once per laptop
 gcloud compute instances start VM_NAME --zone=ZONE
 gcloud compute ssh VM_NAME --zone=ZONE
 
 # on the VM
 sudo shutdown -h +240                         # safety timer (longer for full runs, see Money)
 tmux new -s train                             # or: tmux attach -t train
-cd CosmothonV1 && git -c credential.helper= pull origin aryan-branch
+cd CosmothonV1 && git pull origin aryan-branch
 read -s HF_TOKEN && export HF_TOKEN           # paste the Hugging Face token, press Enter
 bash training/gcp/run_train.sh --model 2b --mode smoke     # or probe / full (see step 4)
 ```
@@ -56,7 +58,7 @@ git push -u origin aryan-branch               # later: just `git push` after eac
 ## 1. Start the VM and connect
 
 ```bash
-gcloud config set project PROJECT_ID
+gcloud config set project vm-compute-503317
 gcloud compute instances start VM_NAME --zone=ZONE
 gcloud compute ssh VM_NAME --zone=ZONE
 ```
@@ -73,17 +75,15 @@ Everything below runs inside tmux, so a dropped SSH connection doesn't stop trai
 
 ## 2. Get the code (first session only)
 
-Create a **fine-grained** GitHub token with access to this repo only and **Contents: Read-only**. Then clone
-**`aryan-branch`**:
+The repo is public, so no GitHub token or credentials are needed. Clone **`aryan-branch`**:
 
 ```bash
-git -c credential.helper= clone -b aryan-branch https://github.com/AryanKulkarni11042005/CosmothonV1.git
+git clone -b aryan-branch https://github.com/AryanKulkarni11042005/CosmothonV1.git
 cd CosmothonV1
 git branch --show-current       # must print: aryan-branch
 ```
 
-Username: your GitHub username; password: paste the token. `credential.helper=` stops git from storing it.
-In later sessions: `cd CosmothonV1 && git -c credential.helper= pull origin aryan-branch`.
+In later sessions: `cd CosmothonV1 && git pull origin aryan-branch`.
 
 ## 3. Give the run your Hugging Face token
 
