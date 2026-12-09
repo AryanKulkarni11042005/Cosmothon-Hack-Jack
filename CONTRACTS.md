@@ -1,6 +1,7 @@
 # CONTRACTS: Quasar data and tool formats
 
-> **Status: v1 (approved 2026-12-09), except `max_seq_len` (§7), which is pending the team's choice.** Anything built
+> **Status: v1.1 (2026-12-09).** v1.1 adds the `Current local time` and optional `User location` lines to the system
+> message and the ask-for-location rule (§3). `max_seq_len` is decided by a Kaggle memory probe (§7). Anything built
 > against these formats uses them exactly. Changes need a version bump here and a line in `DECISIONS.md`.
 
 This file fixes the formats that several people build against at once:
@@ -24,7 +25,7 @@ end of this file.
 | F3 | A `tool` message renders **inside a user turn**: `<|im_start|>user\n<tool_response>\n…\n</tool_response><|im_end|>`. Consecutive tool messages share one user turn | Tool results never get loss (they are not assistant tokens) |
 | F4 | Tool definitions go into the system turn, then 202 tokens of fixed Qwen instructions, then **our system prompt** | Our system prompt and RAG context come after the tool block |
 | F5 | Every assistant turn **after the last user message** gets an empty `<think>\n\n</think>\n\n` prefix; earlier assistant turns don't | Matches inference with thinking off: the generation prompt ends with `<|im_start|>assistant\n<think>\n\n</think>\n\n` |
-| F6 | The `tools_v1` block costs **625 tokens** per example (202 fixed Qwen text + 420 for our four definitions). Example 1 renders to 886 tokens, example 2 to 1,120 | Budget in §7 |
+| F6 | The `tools_v1` block costs **625 tokens** per example (202 fixed Qwen text + 420 for our four definitions); the time line 31 and the location line 20. Example 1 renders to 917 tokens, example 2 to 1,165 | Budget in §7 |
 | F7 | `Qwen/Qwen3.5-0.8B` and `-2B` are **vision-language models** (`Qwen3_5ForConditionalGeneration`, `image-text-to-text`, Apache-2.0). Unsloth mirrors: `unsloth/Qwen3.5-0.8B`, `unsloth/Qwen3.5-2B` | We train the language layers only; the vision tower stays frozen. GGUF export needs only the text path |
 
 ---
@@ -67,7 +68,7 @@ list (§4), exactly as the app sends it at inference, so the model also learns w
 
 | Role | Shape | Notes |
 |---|---|---|
-| `system` | `{"role": "system", "content": SYSTEM_PROMPT_V1 [+ "\n\n# Context\n" + passages]}` | Always first. Context passages only when the example uses retrieval |
+| `system` | Built by `system_message(now, location, passages)` in `training/sft_checks.py`; shape below | Always first. Context passages only when the example uses retrieval |
 | `user` | `{"role": "user", "content": "..."}` | Plain text |
 | `assistant` (answer) | `{"role": "assistant", "content": "..."}` | No `<think>` text; thinking stays off |
 | `assistant` (tool call) | `{"role": "assistant", "content": "", "tool_calls": [{"type": "function", "function": {"name": "sky_now", "arguments": {"lat": 18.52, "lon": 73.86}}}]}` | `arguments` is an **object** (F2). Optional short reasoning may go in `content` before the call; nothing after |
@@ -76,11 +77,33 @@ list (§4), exactly as the app sends it at inference, so the model also learns w
 **Multiple tool calls in one turn** are allowed (several entries in `tool_calls`, one `tool` message per call, same
 order) but rare: **≤ 5% of tool examples**. Parsing them is tested (§11).
 
-**System prompt v1** (frozen; changing it is a contract change):
+**System message** (v1.1). The fixed prompt, a blank line, the time line, the optional location line, then the
+optional context block:
 
 ```text
 You are Quasar, a friendly astronomy assistant for beginners. Explain things simply and accurately. Use the context passages when they are relevant and cite them like [1]. Use a tool for anything that must be calculated (sky positions, telescope maths, object lookups). If you are not sure, say so.
+
+Current local time: 2026-03-14T21:30:00+05:30
+User location: Pune, 18.52, 73.86
+
+# Context
+[1] (wikipedia: Orion Nebula) <chunk text>
+...
 ```
+
+| Line | Rule |
+|---|---|
+| Prompt v1 | The fixed text above, frozen; changing it is a contract change |
+| `Current local time: <ISO 8601 with UTC offset>` | **Always present.** The app sends the device's local time; training data varies dates across the whole year (sky questions at evening and night times) |
+| `User location: <city>, <lat>, <lon>` | **Optional**: only when the app knows it (permission granted or set by the user). Coordinates in decimal degrees, north/east positive |
+
+**Behaviour rules for sky questions** (`sky_now`, `identify`):
+
+1. Location: use the `User location` line; else a location the user gives in the conversation (coordinates, or a
+   major city); **else ask for the location. Never guess it.**
+2. Time: "tonight at 9 pm" → `datetime` = that time on the date from `Current local time`, with the same offset.
+   "Now" / "right now" → omit `datetime` (the tool uses the current time).
+3. A coordinates-only reply is answered as "your area"; the model does not name a city the user never mentioned.
 
 **RAG context block**, appended to the system message when retrieval is used. The **same shape in training and at
 inference**: `k = 3` passages.
@@ -291,7 +314,7 @@ must use real tool outputs.
 
 ---
 
-## 7. Token budget (decision pending: `max_seq_len`)
+## 7. Token budget and `max_seq_len` (decided by a memory probe)
 
 Measured with the Qwen3.5 tokenizer. Chunk lengths come from chunking every `corpus_clean.jsonl` doc at the given
 size with 64-token overlap. Question/answer lengths come from the 1,000 smol-smoltalk chats in release v1 (first user
@@ -301,26 +324,31 @@ and first assistant turn), as a stand-in until `sft_v1` exists; the eval sets we
 |---|---|
 | `tools_v1` block (incl. 202 fixed Qwen tokens) | 625 |
 | System prompt v1 (incl. turn wrapper) | 67 |
+| `Current local time` line | 31 |
+| `User location` line (when present) | 20 |
 | `# Context` line + 3 passage headers | 40 |
 | RAG context, k=3, **512-token chunks** | 1,536 / 1,536 (mean 1,287; 63% of chunks are full size) |
 | RAG context, k=3, **350-token chunks** | 1,050 / 1,050 (mean 940; 74% full size) |
 | Question | 58 / 193 |
 | Answer | 229 / 385 |
 | Turn framing (incl. empty think) | 14 |
-| **Total, (a) 512-token chunks** | **2,569 / 2,860** |
-| **Total, (b) 350-token chunks** | **2,083 / 2,374** |
+| **Total, (a) 512-token chunks** (with location line) | **2,620 / 2,911** |
+| **Total, (b) 350-token chunks** (with location line) | **2,134 / 2,425** |
 
 Simulated share of single-turn grounded examples that would not fit (100,000 samples of real chunk and Q/A lengths,
-seed 42):
+seed 42; time and location lines included):
 
 | Option | Mean length | Over 2,048 | Over 3,072 |
 |---|---|---|---|
-| (a) 512-token chunks | 2,451 | 86.9% | **2.0%** |
-| (b) 350-token chunks | 2,100 | **42.1%** | 1.3% |
-| (b) with answers capped at 250 tokens | 2,059 | **35.7%** | 1.2% |
+| (a) 512-token chunks, k=3 | 2,502 | 90.1% | **2.3%** |
+| (b) 350-token chunks, k=3 | 2,151 | **53.7%** | 1.3% |
+| (b) 350-token chunks, k=3, answers ≤ 250 tokens | 2,110 | **47.4%** | 1.3% |
+| 250-token chunks, k=3, answers ≤ 250 tokens | p50 1,790 | 3.8% | |
+| 350-token chunks, **k=2**, answers ≤ 250 tokens | p50 1,716 | 2.8% | |
 
-- **(b) doesn't hold:** with `max_seq_len` 2048, 36–42% of grounded examples would have to be dropped (truncation is
-  not allowed, §6). Chunks would need to be ~250 tokens to fit, which hurts retrieval quality.
+- **(b) as first stated doesn't hold:** with 2048 and 350-token chunks at k=3, about half of grounded examples would
+  have to be dropped (truncation is not allowed, §6). A 2048 setup that fits needs **≤ 250-token chunks at k=3** or
+  **≤ 350-token chunks at k=2**.
 - **(a) fits:** with 3072, about 2% of grounded examples are dropped. Tool examples (~1,100–1,400 tokens) fit either
   way. Multi-turn examples with context must stay at ≤ 3 turns with beginner-length answers to fit.
 - **Training time:** compute scales with the real tokens per example, not with `max_seq_len` (batch size 1, no
@@ -331,20 +359,24 @@ seed 42):
 - **Memory:** 3072 with Unsloth gradient checkpointing should fit a T4 (16 GB) for both sizes; confirmed on the
   first Kaggle run. Local 4 GB smoke tests use 1024 (CLAUDE.md rule 8).
 
-**Recommendation: (a)**, `max_seq_len` 3072 for both models, 512-token chunks, k=3. Once chosen, it is recorded here,
-in CLAUDE.md and in DECISIONS.md.
+**Decision rule (team, 2026-12-09):** run the notebook's memory probe on Kaggle (`MEMORY_PROBE = True`: Qwen3.5-2B,
+3072-token sequences, 3 optimizer steps of 16 sequences each, float32 path). If the T4's peak reserved memory leaves **≥ ~2 GB headroom**, use
+**3072 for both models** with 512-token chunks, k=3. If not, use **2048 for both** with the chunking that fits
+(above). One config value (`MAX_SEQ_LEN`) in the notebook; the result is recorded here, in CLAUDE.md and in
+DECISIONS.md (D34).
 
 ---
 
 ## 8. Smoke data (until `sft_v1` exists)
 
-- File: `smoke/sft_smoke.jsonl` (locally `astro-data/data/sft/smoke/`). ~50 conversations, every `id` starts with
-  `smoke-`, every record has `meta.smoke: true`.
+- File: `smoke/sft_smoke.jsonl` (locally `astro-data/data/sft/smoke/`), built by `training/make_smoke_data.py`.
+  54 conversations, every `id` starts with `smoke-`, every record has `meta.smoke: true`.
 - Same format as real data (§2–§3), including tool calls and tool results, so the training notebook exercises the
   real code paths.
-- Tool outputs in smoke data are hand-written placeholders until the tools exist, and are labelled as such in
-  `meta.generator` (`"smoke: hand-written, not real tool output"`). Smoke data is **never** used for a real run or
-  mixed into `sft_v1`.
+- Nothing in it is invented: passages and chat rows come from release v1, `catalog` outputs are real catalog rows,
+  `scope_calc` uses the §5 formulas, and `sky_now` / `identify` outputs are computed with Skyfield + de421 by a
+  prototype in the generator (not the `tools_v1` implementation), as `meta.generator` says. Answers are extracted or
+  templated, not teacher output. Smoke data is **never** used for a real run or mixed into `sft_v1`.
 
 ---
 
@@ -380,7 +412,8 @@ last-updated date shown).
 | Q3 | Citations as `[n]` in the answer text |
 | Q4 | General-chat rows are rendered with tools present |
 | Q5 | Multiple tool calls in one turn allowed, ≤ 5% of tool examples; llama-server parsing is tested (§11) |
-| Pending | `max_seq_len` (§7): (a) 3072 recommended |
+| Q6 | v1.1: `Current local time` always in the system message, `User location` when known; sky questions without a known location ask for it (§3) |
+| Pending | `max_seq_len` (§7): decided by the Kaggle memory probe |
 
 ---
 
@@ -392,6 +425,8 @@ last-updated date shown).
 | Arguments are objects | No `tool_calls[].function.arguments` is a string | runs in the training notebook |
 | **llama-server two-call parse** | `llama-server --jinja --reasoning off` with the fine-tuned GGUF: a response containing two `<tool_call>` blocks comes back as **two entries in `tool_calls`**, with arguments parsed into objects matching `tools_v1` | to do after the first GGUF export (needs a model that emits two calls; until then, also check with the base model's GGUF and a prompt asking for two lookups) |
 | Tool outputs match §5 | Unit tests for each tool's output keys and types | tools team |
+| System message shape | `parse_system_message` accepts every record's system message (time line present and valid, location line well-formed) | runs in the training notebook |
+| Ask for location | Sanity chat: a sky question with no location line and no location in the message gets a question back, not a tool call | runs in the training notebook (sanity cell) |
 
 ---
 
@@ -400,7 +435,7 @@ last-updated date shown).
 Produced by `apply_chat_template(messages, tools=TOOLS_V1, tokenize=False)` with `Qwen/Qwen3.5-0.8B`, transformers
 5.27.0. Text between the fences is exactly what the model is trained on.
 
-### Example 1: grounded Q&A (886 tokens)
+### Example 1: grounded Q&A, no location line (917 tokens)
 
 Record:
 ```json
@@ -410,7 +445,7 @@ Record:
   "messages": [
     {
       "role": "system",
-      "content": "You are Quasar, a friendly astronomy assistant for beginners. Explain things simply and accurately. Use the context passages when they are relevant and cite them like [1]. Use a tool for anything that must be calculated (sky positions, telescope maths, object lookups). If you are not sure, say so.\n\n# Context\n[1] (wikipedia: Orion Nebula) The Orion Nebula (M42) is a diffuse nebula in the Milky Way, south of Orion's Belt. It is one of the brightest nebulae and is visible to the naked eye in the night sky. It is about 1,344 light-years away and is the closest region of massive star formation to Earth."
+      "content": "You are Quasar, a friendly astronomy assistant for beginners. Explain things simply and accurately. Use the context passages when they are relevant and cite them like [1]. Use a tool for anything that must be calculated (sky positions, telescope maths, object lookups). If you are not sure, say so.\n\nCurrent local time: 2026-03-14T19:45:00+05:30\n\n# Context\n[1] (wikipedia: Orion Nebula) The Orion Nebula (M42) is a diffuse nebula in the Milky Way, south of Orion's Belt. It is one of the brightest nebulae and is visible to the naked eye in the night sky. It is about 1,344 light-years away and is the closest region of massive star formation to Earth."
     },
     {
       "role": "user",
@@ -463,6 +498,8 @@ Reminder:
 
 You are Quasar, a friendly astronomy assistant for beginners. Explain things simply and accurately. Use the context passages when they are relevant and cite them like [1]. Use a tool for anything that must be calculated (sky positions, telescope maths, object lookups). If you are not sure, say so.
 
+Current local time: 2026-03-14T19:45:00+05:30
+
 # Context
 [1] (wikipedia: Orion Nebula) The Orion Nebula (M42) is a diffuse nebula in the Milky Way, south of Orion's Belt. It is one of the brightest nebulae and is visible to the naked eye in the night sky. It is about 1,344 light-years away and is the closest region of massive star formation to Earth.<|im_end|>
 <|im_start|>user
@@ -475,7 +512,7 @@ What is the Orion Nebula?<|im_end|>
 The Orion Nebula (also called M42) is a huge cloud of gas and dust where new stars are being born. It sits just below the three stars of Orion's Belt, and it's bright enough to see without a telescope on a dark night: look for a small fuzzy patch in Orion's "sword". It's about 1,344 light-years away, which makes it the closest big star-forming region to us [1].<|im_end|>
 ```
 
-### Example 2: tool call + tool result (1,120 tokens)
+### Example 2: tool call + tool result, location from the system line (1,165 tokens)
 
 Record:
 ```json
@@ -485,11 +522,11 @@ Record:
   "messages": [
     {
       "role": "system",
-      "content": "You are Quasar, a friendly astronomy assistant for beginners. Explain things simply and accurately. Use the context passages when they are relevant and cite them like [1]. Use a tool for anything that must be calculated (sky positions, telescope maths, object lookups). If you are not sure, say so."
+      "content": "You are Quasar, a friendly astronomy assistant for beginners. Explain things simply and accurately. Use the context passages when they are relevant and cite them like [1]. Use a tool for anything that must be calculated (sky positions, telescope maths, object lookups). If you are not sure, say so.\n\nCurrent local time: 2026-12-09T18:20:00+05:30\nUser location: Pune, 18.52, 73.86"
     },
     {
       "role": "user",
-      "content": "I'm in Pune. Which planets can I see tonight at 8 pm?"
+      "content": "Which planets can I see tonight at 8 pm?"
     },
     {
       "role": "assistant",
@@ -558,9 +595,12 @@ Reminder:
 - If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls
 </IMPORTANT>
 
-You are Quasar, a friendly astronomy assistant for beginners. Explain things simply and accurately. Use the context passages when they are relevant and cite them like [1]. Use a tool for anything that must be calculated (sky positions, telescope maths, object lookups). If you are not sure, say so.<|im_end|>
+You are Quasar, a friendly astronomy assistant for beginners. Explain things simply and accurately. Use the context passages when they are relevant and cite them like [1]. Use a tool for anything that must be calculated (sky positions, telescope maths, object lookups). If you are not sure, say so.
+
+Current local time: 2026-12-09T18:20:00+05:30
+User location: Pune, 18.52, 73.86<|im_end|>
 <|im_start|>user
-I'm in Pune. Which planets can I see tonight at 8 pm?<|im_end|>
+Which planets can I see tonight at 8 pm?<|im_end|>
 <|im_start|>assistant
 <think>
 

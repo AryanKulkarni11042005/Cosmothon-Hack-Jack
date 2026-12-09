@@ -1,0 +1,17 @@
+# Quasar training: exact versions for Kaggle (both models install from this file; CLAUDE.md rule 3).
+# Frozen 2026-12-09 from the resolved versions of the local smoke run (notebooks/train_quasar.ipynb,
+# SMOKE_TEST=True, MODEL_SIZE="0.8b", RTX 3050, commit 3e581f4), which resolved from Unsloth's documented install
+# (`pip install --upgrade --force-reinstall --no-cache-dir unsloth unsloth_zoo`).
+#
+# Only platform-independent packages are pinned here. The local run was on Windows (torch 2.14.1+cu130,
+# triton-windows, a Windows xformers build), so torch / torchvision / xformers / triton are NOT copied from it:
+# pip resolves them on Kaggle within unsloth's range (torch < 2.15), and the first Kaggle run's printed versions
+# get added below before any real run.
+unsloth==2026.12.5
+unsloth_zoo==2026.12.4
+transformers==5.17.0
+trl==1.15.0
+peft==0.22.0
+accelerate==1.16.0
+datasets==4.8.5
+bitsandbytes==0.50.2

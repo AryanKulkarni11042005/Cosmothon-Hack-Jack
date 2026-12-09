@@ -34,7 +34,7 @@ corpus record has `reading_level` (beginner/intermediate/research), `topic_bucke
 1. **Never re-fetch or re-clean data.** Use release v1. Problems → report, don't patch silently.
 2. **Eval isolation.** Never download or open the eval package on training/data-generation machines. Every SFT
    example must pass the decontamination check against `eval_fingerprints.json` before training.
-3. **Both models: same `sft_v1`, same hyperparameters.** Only base model (and fp16 vs bf16 forced by GPU) differ.
+3. **Both models: same `sft_v1`, same hyperparameters.** Only base model (and the precision forced by the GPU) differ.
 4. **Secrets:** HF token comes from Kaggle Secrets (`UserSecretsClient`) or an env var. Never write a token
    into a file, notebook output or commit.
 5. **Commit code, never data or weights.** Weights/datasets go to the private HF repos, versioned, never overwritten.
@@ -50,18 +50,23 @@ corpus record has `reading_level` (beginner/intermediate/research), `topic_bucke
   **QLoRA / 4-bit training is NOT recommended for Qwen3.5** (higher quantization error).
 - Qwen3.5 needs **transformers v5**.
 - VRAM for 16-bit LoRA: 0.8B ≈ 3 GB, 2B ≈ 5 GB → train on Kaggle **T4** (16 GB).
-- T4 and RTX 20-series are Turing → **no bf16, use fp16**. Use `bf16=is_bf16_supported(), fp16=not is_bf16_supported()`.
+- T4 and RTX 20-series are Turing → **no bf16**. We pass `bf16=is_bf16_supported(), fp16=not is_bf16_supported()`, but for
+  Qwen3.5 Unsloth then **forces float32** (its GDN layers give NaN gradients in fp16), so T4 runs are float32: more memory
+  and slower than bf16. Ampere cards (e.g. the local RTX 3050) train in bf16. To confirm on the first Kaggle run (DECISIONS D33).
 - First steps on T4 can be slow while Qwen3.5's custom Triton kernels compile — normal.
 - Qwen3.5 small models have thinking mode off by default — keep it off.
 - Tool calls use **Qwen3.5's native XML tool-call format** (`<tool_call><function=NAME><parameter=ARG>…`), produced by
   rendering with the tokenizer's chat template and `tools=`. Tool-call `arguments` are JSON objects, not strings.
   llama.cpp (`llama-server --jinja --reasoning off`) parses them at inference. Full format: `CONTRACTS.md`.
+- System message (CONTRACTS v1.1): fixed prompt + `Current local time: <ISO with offset>` (always) + `User location: ...`
+  (only when known). Sky questions without a known location must ask for it, never guess.
 - **Training and inference use the exact same tool definitions:** `contracts/tools_v1.json` (checksum in
   `CONTRACTS.md` §4), passed as `tools=` when rendering training data and as `tools` in every llama-server request.
 
 ## Shared hyperparameters (both models)
 LoRA r=16, alpha=16, dropout=0, targets q/k/v/o/gate/up/down · lr 2e-4 cosine, warmup ~3% · 2 epochs (early stop
-if val loss rises) · batch 1 × grad-accum 16 · max_seq_len 2048 · loss on assistant tokens only ·
+if val loss rises) · batch 1 × grad-accum 16 · max_seq_len **3072 or 2048, decided by the Kaggle memory probe
+(DECISIONS D34), same for both** · loss on assistant tokens only ·
 checkpoint every ~200 steps pushed to HF.
 
 ## Kaggle notes

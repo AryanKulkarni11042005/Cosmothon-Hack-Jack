@@ -46,3 +46,10 @@ desktop.ini
 # --- Run artefacts (sample-mode reports, logs) ---
 astro-data/reports/_sample/
 *.log
+
+# --- Training run artefacts (checkpoints, exports, Unsloth caches, llama.cpp build) ---
+notebooks/outputs/
+outputs/
+unsloth_compiled_cache/
+_unsloth_temporary_saved_buffers/
+llama.cpp/

@@ -45,7 +45,7 @@ We train **two sizes on the same data with the same settings**, so the only diff
 ### Hardware notes (important)
 
 - **Both models train on Kaggle T4** (2×T4, ~30 GPU-h/week) with identical settings. Local GPUs are for **smoke tests and running GGUFs only**: 4 GB can't fit the 2B (bf16 LoRA ≈ 5 GB), and **QLoRA (4-bit) is not recommended for Qwen3.5** because of higher quantization error.
-- **RTX 20-series (Turing) has no bf16 support.** On a 20-series card (and on T4s, which are also Turing), train in **fp16** mixed precision. On a 30-series card (Ampere), use **bf16**. Unsloth picks this automatically if we use `bf16=is_bf16_supported(), fp16=not is_bf16_supported()`.
+- **RTX 20-series and T4 (Turing) have no bf16 support.** For Qwen3.5, Unsloth then trains in **float32** instead of fp16 (fp16 gives NaN gradients in Qwen3.5's GDN layers), which needs more memory and is slower. On a 30-series card (Ampere), training uses **bf16**. Unsloth picks this automatically if we use `bf16=is_bf16_supported(), fp16=not is_bf16_supported()`.
 - Local smoke tests on 4 GB (0.8B only): batch size 1, gradient accumulation 16, `use_gradient_checkpointing="unsloth"`. If a smoke test runs out of memory, lower its sequence length (1024) and note it. Real runs never use smaller settings.
 - Qwen3.5 needs **transformers v5**. The first training steps on T4/Turing can look slow while Qwen3.5's custom kernels compile. That's normal.
 - If Unsloth won't install natively on Windows, use **WSL2**.
@@ -141,7 +141,7 @@ Run the eval on **untouched** Qwen3.5-0.8B and Qwen3.5-2B. Without a baseline, w
 
 ### Step 5: Fine-tuning
 
-Same settings for both models. Only the base model and the precision (fp16/bf16, depending on GPU) differ.
+Same settings for both models. Only the base model and the precision (bf16, or float32 on T4, depending on GPU) differ.
 
 | Setting | Value |
 |---|---|
