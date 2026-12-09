@@ -40,13 +40,13 @@ We train **two sizes on the same data with the same settings**, so the only diff
 | Target devices | **Phone + PC** | **PC** |
 | Expected GGUF size (Q4_K_M) | ~0.6 GB | ~1.5 GB |
 | LoRA training VRAM (bf16/fp16 LoRA, Unsloth) | ~3 GB | ~5 GB |
-| Where it trains | **Local 4 GB GPU** (tight but fits) | **Kaggle / Colab T4 (16 GB)**, since it doesn't fit 4 GB |
+| Where it trains | **Kaggle T4 (16 GB)** | **Kaggle T4 (16 GB)** |
 
 ### Hardware notes (important)
 
-- **4 GB VRAM can't train the 2B.** Unsloth puts bf16 LoRA on Qwen3.5-2B at ~5 GB, and **QLoRA (4-bit) is not recommended for Qwen3.5** because of higher quantization error. So the 2B trains on a free Kaggle (2×T4, ~30 GPU-h/week) or Colab T4. The local 4 GB GPU is still useful for running and testing the 2B GGUF.
+- **Both models train on Kaggle T4** (2×T4, ~30 GPU-h/week) with identical settings. Local GPUs are for **smoke tests and running GGUFs only**: 4 GB can't fit the 2B (bf16 LoRA ≈ 5 GB), and **QLoRA (4-bit) is not recommended for Qwen3.5** because of higher quantization error.
 - **RTX 20-series (Turing) has no bf16 support.** On a 20-series card (and on T4s, which are also Turing), train in **fp16** mixed precision. On a 30-series card (Ampere), use **bf16**. Unsloth picks this automatically if we use `bf16=is_bf16_supported(), fp16=not is_bf16_supported()`.
-- On 4 GB for the 0.8B: batch size 1, gradient accumulation 16, `use_gradient_checkpointing="unsloth"`, max sequence length 1024–2048. If it runs out of memory, lower the sequence length first.
+- Local smoke tests on 4 GB (0.8B only): batch size 1, gradient accumulation 16, `use_gradient_checkpointing="unsloth"`. If a smoke test runs out of memory, lower its sequence length (1024) and note it. Real runs never use smaller settings.
 - Qwen3.5 needs **transformers v5**. The first training steps on T4/Turing can look slow while Qwen3.5's custom kernels compile. That's normal.
 - If Unsloth won't install natively on Windows, use **WSL2**.
 
@@ -56,11 +56,11 @@ We train **two sizes on the same data with the same settings**, so the only diff
 
 | Item | Count |
 |---|---|
-| Clean corpus (`corpus_clean.jsonl`) | **163,826 docs, ~169.5M tokens** |
+| Clean corpus (`corpus_clean.jsonl`) | **163,433 docs, ~169.3M tokens** |
 | ↳ ORBIT (filtered FineWeb-Edu astronomy) | 121,731 docs (86% of tokens) |
-| ↳ Wikipedia | 9,499 |
+| ↳ Wikipedia | 9,449 |
 | ↳ arXiv astro-ph abstracts (2020+) | 29,966 |
-| ↳ NASA science pages | 2,630 |
+| ↳ NASA science pages | 2,287 |
 | General chat mix (smol-smoltalk) | 1,000 conversations |
 | Bright stars (mag ≤ 3.5, HYG) | 291 (189 named) |
 | Deep-sky objects (OpenNGC) | 520 (109 Messier + 410 NGC) |
@@ -83,7 +83,7 @@ All decisions and their reasons are in `DECISIONS.md`. Read it before changing a
 1. **Everyone uses data release v1.** Don't re-fetch or re-clean. If something in the data looks wrong, report it, and we'll fix it once and publish v2.
 2. **Eval data stays isolated.** `v1_eval` is only opened by whoever runs evaluation. Nobody generating training data should have the eval questions open. Any generated training data gets checked against `eval_fingerprints.json` before training.
 3. **Same SFT data and same hyperparameters for both models.** Otherwise the comparison means nothing.
-4. **Commit code, never data or model weights.** Weights and datasets go to the team's private Hugging Face repos or Drive, versioned (`v1`, `v2`…), never overwritten.
+4. **Commit code, never data or model weights.** Weights and datasets go to the team's private Hugging Face repos, versioned (`v1`, `v2`…), never overwritten.
 5. **Every result needs a number and the command that produced it.** "It works better" isn't a result.
 6. **Log every training run**: config, data version, git commit, final loss, eval scores. A simple `runs.md` table is enough.
 
@@ -151,10 +151,10 @@ Same settings for both models. Only the base model and the precision (fp16/bf16,
 | Learning rate | 2e-4, cosine schedule, ~3% warmup |
 | Epochs | 2 (stop early if validation loss rises) |
 | Effective batch | 16 (batch 1 × gradient accumulation 16) |
-| Max sequence length | 2048 (drop to 1024 on 4 GB if out of memory, and note it) |
+| Max sequence length | 2048 (the 1024 fallback is for local smoke tests only; real runs that hit memory limits move to Kaggle) |
 | Loss | **On assistant tokens only** (don't train on the user/tool text) |
 | Thinking mode | Off (Qwen3.5 small models default to off; keep it that way) |
-| Checkpoints | Every ~200 steps, saved off the machine (Kaggle/Colab sessions can disconnect) |
+| Checkpoints | Every ~200 steps, pushed to the HF model repo (Kaggle sessions can disconnect) |
 
 **After training, sanity-check before anything else:** chat with it for 10 minutes. Does it still say hello normally? Does it call tools? Does it say "I'm not sure" when it should?
 
@@ -227,7 +227,7 @@ Adjust the dates to our actual deadline. The order matters more than the exact h
 |---|---|---|
 | **Tonight** | RAG index built; tools working and tested; `CONTRACTS.md` written; baselines run on both base models; SFT generation started on Kaggle/Colab | recall@5 reported; baseline scores in `runs.md` |
 | **Day 2, morning** | `sft_v1` finished, quality-checked, decontaminated, published | row counts + decontamination report |
-| **Day 2, daytime** | **Both models training in parallel** (0.8B local, 2B on Kaggle/Colab); FastAPI + React skeleton running against the *base* GGUF | training loss curves; app answers a question end to end |
+| **Day 2, daytime** | **Both models training in parallel on Kaggle** (two accounts or two sessions); FastAPI + React skeleton running against the *base* GGUF | training loss curves; app answers a question end to end |
 | **Day 2, evening** | GGUF exports (Q4/Q8); swap fine-tuned models into the app; Point & Ask working | app runs on the fine-tuned models |
 | **Day 3, morning** | Full eval table for both models; size/speed benchmarks incl. phone | all tables filled |
 | **Day 3, midday** | **Feature freeze.** Only fixes from here | — |
@@ -239,8 +239,8 @@ Adjust the dates to our actual deadline. The order matters more than the exact h
 
 | Risk | Fallback |
 |---|---|
-| 0.8B runs out of memory on 4 GB | Lower max sequence length to 1024 → reduce LoRA rank to 8 → train on Kaggle too |
-| Kaggle/Colab session disconnects mid-training | Checkpoints every ~200 steps, saved to Drive/HF; resume from the last one |
+| Out of memory | Local smoke test: lower max sequence length to 1024 → LoRA rank 8. Real run: move to Kaggle T4, never to smaller settings (both models must share settings) |
+| Kaggle session disconnects mid-training | Checkpoints every ~200 steps, pushed to the HF model repo; resume from the last one |
 | SFT generation too slow | Ship with ~3,000 high-quality examples instead of 8,000; quality matters more than volume for LoRA |
 | Fine-tuned model is worse than base on general chat | More smol-smoltalk in the mix, fewer epochs, lower learning rate |
 | Tool calls not parsed by llama-server | Check `--jinja` and `--reasoning off`; confirm training used Qwen3.5's native XML tool format |

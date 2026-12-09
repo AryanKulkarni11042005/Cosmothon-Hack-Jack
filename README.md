@@ -11,6 +11,8 @@ beginners (Qwen3.5-2B + bf16 LoRA, FAISS RAG, Skyfield tools). *Name subject to 
 
 | Document | What it covers |
 |---|---|
+| [`Plan.md`](Plan.md) | The build plan from data to demo: RAG, tools, SFT data, training, eval, app |
+| [`CLAUDE.md`](CLAUDE.md) | Project context, hard rules, repo ids and shared training settings |
 | [`astro-data/DATA_CARD.md`](astro-data/DATA_CARD.md) | What is in the corpus: sources, licenses, counts, known limitations |
 | [`astro-data/reports/EDA_REPORT.md`](astro-data/reports/EDA_REPORT.md) | The analysis: lengths, topics, reading level, duplicates, contamination, findings, recommendations |
 | [`DECISIONS.md`](DECISIONS.md) | Every data decision and the reason for it |
@@ -95,13 +97,18 @@ uv run python -m src.release.export_release --dry-run   # show what would be pac
 uv run python -m src.release.export_release             # build releases/v{N}/ and v{N}_eval/
 uv run python -m src.release.export_release --verify releases/v1
 ```
-Pushing to Hugging Face (`--push-hf <repo_id>`) creates **private** repos and reads `HF_TOKEN` from the environment.
+Push a verified release to Hugging Face (creates **private** repos; reads `HF_TOKEN` from the environment):
+```powershell
+uv run python -m src.release.export_release --push-existing releases/v1 --push-hf <user>/quasar-astro-data
+```
+The eval package goes to a separate private repo (`<repo_id>-eval` by default).
 
 ---
 
 ## Outputs
 
-All data lives in `astro-data/data/` (git-ignored); share it through releases, not git.
+All data lives in `astro-data/data/` (git-ignored); share it through releases, not git. Release v1 is on Hugging Face
+as the private dataset `AryanKulkarni1104/quasar-astro-data` (load with `load_dataset("AryanKulkarni1104/quasar-astro-data", "corpus")`).
 
 | Path | Contents |
 |---|---|
