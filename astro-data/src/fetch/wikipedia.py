@@ -116,7 +116,11 @@ def crawl_titles(cfg, sess, sample: bool):
 
 def round_robin(titles: list[dict]) -> list[dict]:
     by_root: "OrderedDict[str, list]" = OrderedDict()
+    seen: set[int] = set()
     for t in sorted(titles, key=lambda t: t["depth"]):  # stable: keeps discovery order within a depth
+        if t["pageid"] in seen:  # a page listed under several roots/categories is fetched once
+            continue
+        seen.add(t["pageid"])
         by_root.setdefault(t["root"], []).append(t)
     iters = [deque(v) for v in by_root.values()]
     out = []
@@ -147,12 +151,18 @@ def main():
                      "done": False})
     if ck.get("method") != "textextracts":
         raise RuntimeError(f"{ck.path} is from a different method; delete it and {out} to restart")
-    if ck["done"]:
-        log.info("already done: %d articles", ck["kept"])
+    done_rows = [r["meta"]["pageid"] for r in iter_jsonl(out)]
+    done_ids = set(done_rows)
+    if len(done_rows) != len(done_ids):
+        raise RuntimeError(f"{out} has {len(done_rows) - len(done_ids)} repeated pageids; dedupe it first")
+    if ck["done"] and len(done_ids) >= cap:
+        log.info("already done: %d articles", len(done_ids))
         return
-    done_ids = {r["meta"]["pageid"] for r in iter_jsonl(out)}
+    ck["done"] = False
     ck["kept"] = len(done_ids)
-    skip = done_ids | set(ck["empty"]) | set(ck["missing"])
+    if ck.get("dup_resolved") is None:
+        ck["dup_resolved"] = []
+    skip = set(ck["empty"]) | set(ck["missing"]) | set(ck["dup_resolved"])
     base = {"action": "query", "format": "json", "formatversion": "2", "maxlag": "5", "prop": "extracts|info",
             "explaintext": "1", "exsectionformat": "wiki", "inprop": "url", "redirects": "1"}
     tok_name = cfg["tokenizer"]["name"]
@@ -173,7 +183,7 @@ def main():
         for t in round_robin(titles):
             if ck["kept"] + len(buf) >= cap:
                 break
-            if t["pageid"] in skip:
+            if t["pageid"] in skip or t["pageid"] in done_ids:
                 continue
             data = api_get(sess, c["api_url"], {**base, "pageids": str(t["pageid"])})
             ck["requests"] += 1
@@ -182,11 +192,15 @@ def main():
                 ck["missing"].append(t["pageid"])
                 continue
             p = pages[0]
+            if p["pageid"] in done_ids:  # redirect resolved to a page we already have
+                ck["dup_resolved"].append(t["pageid"])
+                continue
             text = clean_extract(p.get("extract") or "")
             if not text:
                 ck["empty"].append(t["pageid"])
                 continue
             url = p.get("canonicalurl") or p.get("fullurl")
+            done_ids.add(p["pageid"])
             buf.append(make_record(
                 "wikipedia", text, key=str(p["pageid"]), url=url, title=p["title"], license=c["license"],
                 attribution=f'Wikipedia contributors, "{p["title"]}", English Wikipedia, '
@@ -208,7 +222,8 @@ def main():
         roots[r["meta"]["root_category"]] = roots.get(r["meta"]["root_category"], 0) + 1
     stats = {"candidate_titles": len(titles), "categories_crawled": len(crawl_ck["visited"]),
              "crawl_requests": crawl_ck["requests"], "extract_requests": ck["requests"], "kept": ck["kept"],
-             "empty_extracts": len(ck["empty"]), "missing_pages": len(ck["missing"]), "per_root": roots,
+             "empty_extracts": len(ck["empty"]), "missing_pages": len(ck["missing"]),
+             "redirect_duplicates_skipped": len(ck["dup_resolved"]), "per_root": roots,
              "cap": cap, "cap_hit": ck["kept"] >= cap}
     write_json(out.with_suffix(".stats.json"), stats)
     log.info("DONE: %s", stats)

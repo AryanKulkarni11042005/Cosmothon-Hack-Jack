@@ -2707,10 +2707,13 @@ dependencies = [
     { name = "fasttext-wheel" },
     { name = "huggingface-hub" },
     { name = "langdetect" },
+    { name = "lxml" },
     { name = "matplotlib" },
+    { name = "nbformat" },
     { name = "numpy" },
     { name = "openpyxl" },
     { name = "pandas" },
+    { name = "pyarrow" },
     { name = "pyyaml" },
     { name = "requests" },
     { name = "skyfield" },
@@ -2725,6 +2728,7 @@ dependencies = [
 dev = [
     { name = "ipykernel" },
     { name = "jupyter" },
+    { name = "nbconvert" },
 ]
 
 [package.metadata]
@@ -2734,10 +2738,13 @@ requires-dist = [
     { name = "fasttext-wheel", specifier = ">=0.9.2" },
     { name = "huggingface-hub", specifier = ">=2.6.0" },
     { name = "langdetect", specifier = ">=1.0.9" },
+    { name = "lxml", specifier = ">=6.2.1" },
     { name = "matplotlib", specifier = ">=3.11.2" },
+    { name = "nbformat", specifier = ">=5.11.1" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "openpyxl", specifier = ">=3.1.5" },
     { name = "pandas", specifier = ">=3.1.2" },
+    { name = "pyarrow", specifier = ">=26.0.1" },
     { name = "pyyaml", specifier = ">=6.0.4" },
     { name = "requests", specifier = ">=2.34.2" },
     { name = "skyfield", specifier = ">=1.55" },
@@ -2752,6 +2759,7 @@ requires-dist = [
 dev = [
     { name = "ipykernel", specifier = ">=7.4.0" },
     { name = "jupyter", specifier = ">=1.1.1" },
+    { name = "nbconvert", specifier = ">=7.17.2" },
 ]
 
 [[package]]

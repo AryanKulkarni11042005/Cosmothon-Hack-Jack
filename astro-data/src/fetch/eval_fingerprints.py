@@ -50,9 +50,12 @@ def main():
                 if ph:
                     item_h |= ph
                     continue
-                L = len(normalize(part).split())
+                words = normalize(part).split()
+                L = len(words)
                 if L >= MIN_SHORT_WORDS:
-                    short.setdefault(L, set()).add(next(iter(ngram_hashes(part, L))))
+                    # (8-word prefix hash, full hash): decontamination scans 8-grams once, then confirms full L.
+                    pre = next(iter(ngram_hashes(" ".join(words[:MIN_SHORT_WORDS]), MIN_SHORT_WORDS)))
+                    short.setdefault(L, set()).add((pre, next(iter(ngram_hashes(part, L)))))
                     parts_short += 1
                 elif L:
                     parts_tiny += 1
@@ -65,7 +68,8 @@ def main():
     write_json(out, {"created_at": now_iso(), "n": NGRAM_N, "hash": "blake2b-64 over normalised word n-grams",
                      "normalisation": "NFKC, lowercase, punctuation->space, whitespace collapsed",
                      "per_file": per_source, "n_hashes": len(hashes),
-                     "short_hashes": {str(L): sorted(v) for L, v in sorted(short.items())},
+                     "short_min_words": MIN_SHORT_WORDS,
+                     "short_hashes": {str(L): sorted([p, h] for p, h in v) for L, v in sorted(short.items())},
                      "hashes": sorted(hashes)})
     log.info("%d unique 13-gram hashes from %s -> %s", len(hashes), json.dumps(per_source), out)
 

@@ -5,8 +5,8 @@
 #   uv venv --python 3.12
 #   uv pip install -r requirements.txt
 #
-# Versions are intentionally unpinned for now; once dependencies are added via
-# `uv add`, uv.lock becomes the source of truth and this file can be regenerated with:
+# Versions are unpinned here; pyproject.toml + uv.lock are the source of truth
+# (`uv sync` installs the exact locked versions). Regenerate this file with:
 #   uv export --format requirements-txt --no-hashes > requirements.txt
 
 # --- Fetching + I/O ---
@@ -18,12 +18,14 @@ pyyaml
 tqdm
 openpyxl
 pandas
+pyarrow
+lxml
 
 # --- Tokenizer (Qwen/Qwen3.5-2B; no torch needed for tokenizing) ---
 transformers
 tokenizers
 
-# --- Structured catalogs (ephemeris + Hipparcos) ---
+# --- Structured catalogs (Skyfield ephemeris; HYG star catalog is a plain CSV) ---
 skyfield
 
 # --- Cleaning: dedupe + language ID ---
@@ -39,3 +41,5 @@ numpy
 # --- Notebook (dev) ---
 jupyter
 ipykernel
+nbformat
+nbconvert

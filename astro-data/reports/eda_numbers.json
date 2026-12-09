@@ -1,0 +1,778 @@
+{
+  "generated_at": "2026-12-09T05:52:00Z",
+  "sample": false,
+  "fetch": {
+    "wikipedia": {
+      "candidate_titles": 33302,
+      "categories_crawled": 1888,
+      "crawl_requests": 1947,
+      "extract_requests": 12384,
+      "kept": 10000,
+      "empty_extracts": 0,
+      "missing_pages": 0,
+      "redirect_duplicates_skipped": 1498,
+      "per_root": {
+        "Astronomy": 1088,
+        "Planets": 693,
+        "Stars": 1004,
+        "Galaxies": 1117,
+        "Nebulae": 746,
+        "Exoplanets": 971,
+        "Space telescopes": 335,
+        "Spacecraft": 1101,
+        "Amateur astronomy": 297,
+        "Astrophotography": 50,
+        "Telescopes": 791,
+        "Constellations": 1064,
+        "Solar System": 743
+      },
+      "cap": 10000,
+      "cap_hit": true
+    },
+    "nasa": {
+      "kept": 3000,
+      "per_group": {
+        "topic": 1698,
+        "mission": 800,
+        "exoplanet": 300,
+        "page": 2,
+        "post": 200
+      },
+      "quota": {
+        "topic": 1500,
+        "mission": 800,
+        "exoplanet": 300,
+        "page": 200,
+        "post": 200
+      },
+      "failed": 1,
+      "empty": 21,
+      "candidates": {
+        "topic": {
+          "all": 6434,
+          "pass_rules": 3353
+        },
+        "mission": {
+          "all": 2028,
+          "pass_rules": 2028
+        },
+        "exoplanet": {
+          "all": 6476,
+          "pass_rules": 6476
+        },
+        "page": {
+          "all": 6,
+          "pass_rules": 2
+        },
+        "post": {
+          "all": 64832,
+          "pass_rules": 6681
+        }
+      },
+      "third_party_flagged": 16
+    },
+    "arxiv": {
+      "kept": 30000,
+      "rows_scanned": 483274,
+      "bytes_read": 405601034,
+      "files_touched": [
+        "datasets/librarian-bots/arxiv-metadata-snapshot/data/train-00000-of-00011.parquet",
+        "datasets/librarian-bots/arxiv-metadata-snapshot/data/train-00001-of-00011.parquet"
+      ],
+      "stop_reason": "cap 30000 reached",
+      "mb_read": 405.6
+    },
+    "orbit": {
+      "kept": 150000,
+      "seen": 178556,
+      "rejected": {
+        "low_kw_density": 27813,
+        "blocklist": 687,
+        "not_english": 56
+      },
+      "bytes_streamed": 1119535128,
+      "mb_streamed": 1119.5,
+      "filters": {
+        "min_chars": 200,
+        "min_lang_conf": 0.65,
+        "min_kw_density": 1.9,
+        "min_score": null,
+        "min_model_output": null,
+        "blocklist_regex": "\\b(electric universe|thunderbolts|plasma cosmology)"
+      },
+      "lang_backend": "fasttext-lid.176"
+    }
+  },
+  "funnel": {
+    "wikipedia": {
+      "0_input": 10000,
+      "0b_after_content_filter": 9918,
+      "1_after_min_chars": 9527,
+      "2_after_language": 9509,
+      "3_after_exact_dedupe": 9509,
+      "4_after_near_dedupe": 9498,
+      "5_after_decontam": 9449
+    },
+    "nasa": {
+      "0_input": 3000,
+      "0b_after_content_filter": 2506,
+      "1_after_min_chars": 2389,
+      "2_after_language": 2364,
+      "3_after_exact_dedupe": 2332,
+      "4_after_near_dedupe": 2296,
+      "5_after_decontam": 2287
+    },
+    "arxiv": {
+      "0_input": 30000,
+      "0b_after_content_filter": 30000,
+      "1_after_min_chars": 29995,
+      "2_after_language": 29984,
+      "3_after_exact_dedupe": 29981,
+      "4_after_near_dedupe": 29977,
+      "5_after_decontam": 29966
+    },
+    "orbit": {
+      "0_input": 150000,
+      "0b_after_content_filter": 150000,
+      "1_after_min_chars": 150000,
+      "2_after_language": 150000,
+      "3_after_exact_dedupe": 130201,
+      "4_after_near_dedupe": 122937,
+      "5_after_decontam": 121731
+    },
+    "total": {
+      "0_input": 193000,
+      "0b_after_content_filter": 192424,
+      "1_after_min_chars": 191911,
+      "2_after_language": 191857,
+      "3_after_exact_dedupe": 172023,
+      "4_after_near_dedupe": 164708,
+      "5_after_decontam": 163433
+    }
+  },
+  "tokens": {
+    "wikipedia": {
+      "docs": 9449.0,
+      "mean": 1184.02656365753,
+      "p50": 507.0,
+      "p90": 2883.0000000000036,
+      "p99": 10205.200000000004,
+      "max": 41647.0,
+      "total_tokens": 11187867.0
+    },
+    "nasa": {
+      "docs": 2287.0,
+      "mean": 853.8495846086577,
+      "p50": 399.0,
+      "p90": 1471.6000000000004,
+      "p99": 4506.199999999964,
+      "max": 93320.0,
+      "total_tokens": 1952754.0
+    },
+    "arxiv": {
+      "docs": 29966.0,
+      "mean": 330.0912367349663,
+      "p50": 333.0,
+      "p90": 452.0,
+      "p99": 557.0,
+      "max": 720.0,
+      "total_tokens": 9891514.0
+    },
+    "orbit": {
+      "docs": 121731.0,
+      "mean": 1201.8585241228611,
+      "p50": 811.0,
+      "p90": 2044.0,
+      "p99": 7962.499999999985,
+      "max": 70906.0,
+      "total_tokens": 146303440.0
+    },
+    "ALL": {
+      "docs": 163433.0,
+      "mean": 1036.116176047677,
+      "p50": 666.0,
+      "p90": 1844.0,
+      "p99": 7485.679999999993,
+      "max": 93320.0,
+      "total_tokens": 169335575.0
+    }
+  },
+  "topics": {
+    "pct_docs": {
+      "wikipedia": {
+        "planets_moons": 48.92581225526511,
+        "sun": 37.58069636998624,
+        "stars": 58.88453804635411,
+        "galaxies": 22.33040533389777,
+        "cosmology": 8.836913959149117,
+        "exoplanets": 17.50449783045825,
+        "missions_spacecraft": 30.257170070906973,
+        "telescopes_equipment": 30.458249550216955,
+        "observing_sky": 23.71679542808763,
+        "astrophotography": 1.7250502698698273,
+        "history": 10.815959360778917
+      },
+      "nasa": {
+        "planets_moons": 65.06340183646698,
+        "sun": 34.71797114123306,
+        "stars": 45.69304766069086,
+        "galaxies": 20.90074333187582,
+        "cosmology": 10.668998688237865,
+        "exoplanets": 20.9881941407958,
+        "missions_spacecraft": 64.93222562308702,
+        "telescopes_equipment": 32.22562308701355,
+        "observing_sky": 13.86095321381723,
+        "astrophotography": 2.4923480542195016,
+        "history": 8.04547442063839
+      },
+      "arxiv": {
+        "planets_moons": 13.558699859841154,
+        "sun": 9.47407061336181,
+        "stars": 40.736167656677566,
+        "galaxies": 34.15871320830274,
+        "cosmology": 26.2964693319095,
+        "exoplanets": 7.832209837816191,
+        "missions_spacecraft": 7.868918107188147,
+        "telescopes_equipment": 12.25055062404058,
+        "observing_sky": 1.5183875058399519,
+        "astrophotography": 0.6073550023359807,
+        "history": 1.091236734966295
+      },
+      "orbit": {
+        "planets_moons": 73.60491575687377,
+        "sun": 62.78105002012634,
+        "stars": 62.44506329529865,
+        "galaxies": 36.629124873696924,
+        "cosmology": 24.053856453984608,
+        "exoplanets": 15.901454847163007,
+        "missions_spacecraft": 57.313256278187154,
+        "telescopes_equipment": 48.20546943670881,
+        "observing_sky": 20.29721270670577,
+        "astrophotography": 1.8664103638350131,
+        "history": 10.786898982182025
+      },
+      "ALL": {
+        "planets_moons": 61.048870179217175,
+        "sun": 51.15735500174383,
+        "stars": 58.02438919924373,
+        "galaxies": 35.12938023532579,
+        "cosmology": 23.397967362772512,
+        "exoplanets": 14.585793566782717,
+        "missions_spacecraft": 46.78981601023049,
+        "telescopes_equipment": 40.363329315376944,
+        "observing_sky": 16.961690723415714,
+        "astrophotography": 1.6361444751060068,
+        "history": 8.972484137230547
+      }
+    },
+    "count_docs": {
+      "wikipedia": {
+        "planets_moons": 4623,
+        "sun": 3551,
+        "stars": 5564,
+        "galaxies": 2110,
+        "cosmology": 835,
+        "exoplanets": 1654,
+        "missions_spacecraft": 2859,
+        "telescopes_equipment": 2878,
+        "observing_sky": 2241,
+        "astrophotography": 163,
+        "history": 1022
+      },
+      "nasa": {
+        "planets_moons": 1488,
+        "sun": 794,
+        "stars": 1045,
+        "galaxies": 478,
+        "cosmology": 244,
+        "exoplanets": 480,
+        "missions_spacecraft": 1485,
+        "telescopes_equipment": 737,
+        "observing_sky": 317,
+        "astrophotography": 57,
+        "history": 184
+      },
+      "arxiv": {
+        "planets_moons": 4063,
+        "sun": 2839,
+        "stars": 12207,
+        "galaxies": 10236,
+        "cosmology": 7880,
+        "exoplanets": 2347,
+        "missions_spacecraft": 2358,
+        "telescopes_equipment": 3671,
+        "observing_sky": 455,
+        "astrophotography": 182,
+        "history": 327
+      },
+      "orbit": {
+        "planets_moons": 89600,
+        "sun": 76424,
+        "stars": 76015,
+        "galaxies": 44589,
+        "cosmology": 29281,
+        "exoplanets": 19357,
+        "missions_spacecraft": 69768,
+        "telescopes_equipment": 58681,
+        "observing_sky": 24708,
+        "astrophotography": 2272,
+        "history": 13131
+      },
+      "ALL": {
+        "planets_moons": 99774,
+        "sun": 83608,
+        "stars": 94831,
+        "galaxies": 57413,
+        "cosmology": 38240,
+        "exoplanets": 23838,
+        "missions_spacecraft": 76470,
+        "telescopes_equipment": 65967,
+        "observing_sky": 27721,
+        "astrophotography": 2674,
+        "history": 14664
+      }
+    },
+    "tokens_in_bucket": {
+      "planets_moons": 130726516,
+      "sun": 119736538,
+      "stars": 122136556,
+      "galaxies": 72458666,
+      "cosmology": 55523780,
+      "exoplanets": 39428320,
+      "missions_spacecraft": 108950787,
+      "telescopes_equipment": 95278779,
+      "observing_sky": 55416844,
+      "astrophotography": 8813506,
+      "history": 39178983
+    },
+    "primary": {
+      "wikipedia": {
+        "astrophotography": 16,
+        "cosmology": 120,
+        "exoplanets": 218,
+        "galaxies": 983,
+        "history": 95,
+        "missions_spacecraft": 1303,
+        "none": 507,
+        "observing_sky": 118,
+        "planets_moons": 2231,
+        "stars": 2641,
+        "sun": 386,
+        "telescopes_equipment": 831
+      },
+      "nasa": {
+        "astrophotography": 1,
+        "cosmology": 34,
+        "exoplanets": 33,
+        "galaxies": 189,
+        "history": 6,
+        "missions_spacecraft": 661,
+        "none": 38,
+        "observing_sky": 5,
+        "planets_moons": 881,
+        "stars": 250,
+        "sun": 127,
+        "telescopes_equipment": 62
+      },
+      "arxiv": {
+        "astrophotography": 49,
+        "cosmology": 4754,
+        "exoplanets": 728,
+        "galaxies": 6158,
+        "history": 106,
+        "missions_spacecraft": 613,
+        "none": 4225,
+        "observing_sky": 134,
+        "planets_moons": 2646,
+        "stars": 7827,
+        "sun": 1618,
+        "telescopes_equipment": 1108
+      },
+      "orbit": {
+        "astrophotography": 30,
+        "cosmology": 4891,
+        "exoplanets": 1531,
+        "galaxies": 16573,
+        "history": 490,
+        "missions_spacecraft": 11623,
+        "none": 112,
+        "observing_sky": 473,
+        "planets_moons": 55634,
+        "stars": 20559,
+        "sun": 5986,
+        "telescopes_equipment": 3829
+      }
+    },
+    "no_bucket_pct": 2.9871568165547964
+  },
+  "reading": {
+    "wikipedia": {
+      "beginner": 18.859138533178115,
+      "intermediate": 53.42364271351466,
+      "research": 27.717218753307225,
+      "median_FK_grade": 11.27986726312702
+    },
+    "nasa": {
+      "beginner": 21.818976825535636,
+      "intermediate": 49.40970703979012,
+      "research": 28.771316134674247,
+      "median_FK_grade": 11.423928301886793
+    },
+    "arxiv": {
+      "beginner": 0.4605219248481613,
+      "intermediate": 11.679903891076554,
+      "research": 87.85957418407529,
+      "median_FK_grade": 16.488875518882256
+    },
+    "orbit": {
+      "beginner": 10.245541398657695,
+      "intermediate": 58.95047276371672,
+      "research": 30.803985837625586,
+      "median_FK_grade": 11.845987096774195
+    },
+    "ALL": {
+      "beginner": 9.111378974870437,
+      "intermediate": 49.83020565002172,
+      "research": 41.05841537510784,
+      "median_FK_grade": 12.35416690814257
+    }
+  },
+  "duplicates": {
+    "wikipedia": {
+      "docs_in": 9509.0,
+      "exact_dups": 0.0,
+      "near_dups": 11.0,
+      "exact_%": 0.0,
+      "near_%": 0.11567988221684719,
+      "cross_source": 0.0
+    },
+    "nasa": {
+      "docs_in": 2364.0,
+      "exact_dups": 32.0,
+      "near_dups": 36.0,
+      "exact_%": 1.353637901861252,
+      "near_%": 1.5228426395939085,
+      "cross_source": 0.0
+    },
+    "arxiv": {
+      "docs_in": 29984.0,
+      "exact_dups": 3.0,
+      "near_dups": 4.0,
+      "exact_%": 0.010005336179295624,
+      "near_%": 0.013340448239060833,
+      "cross_source": 0.0
+    },
+    "orbit": {
+      "docs_in": 150000.0,
+      "exact_dups": 19799.0,
+      "near_dups": 7264.0,
+      "exact_%": 13.199333333333334,
+      "near_%": 4.842666666666666,
+      "cross_source": 121.0
+    }
+  },
+  "top_dup_clusters": [
+    {
+      "size": 7,
+      "type": "near",
+      "sources": "wikipedia",
+      "snippet": "As minor planet discoveries are confirmed, they are given a permanent number by the IAU's Minor Planet Center "
+    },
+    {
+      "size": 7,
+      "type": "near",
+      "sources": "nasa",
+      "snippet": "The ExoPAG Executive Committee is selected by NASA through a Dear Colleague letter. The EC serves to coordinat"
+    },
+    {
+      "size": 6,
+      "type": "exact",
+      "sources": "nasa",
+      "snippet": "Featured Products\n\nFind planetary science data from NASA-funded missions and research.\nDiscover tools to help "
+    },
+    {
+      "size": 6,
+      "type": "near",
+      "sources": "nasa",
+      "snippet": "Programs\nThis page is a placeholder. It was created because\nthere are child pages of /heliophysics/programs,\nb"
+    },
+    {
+      "size": 5,
+      "type": "exact",
+      "sources": "nasa",
+      "snippet": "Webb is the premier observatory of the next decade, serving thousands of astronomers worldwide. It studies eve"
+    },
+    {
+      "size": 5,
+      "type": "near",
+      "sources": "nasa",
+      "snippet": "Guest Observer Program 2019A\nWhile the state-of-the-art spectrometer is being developed, the NASA-NSF partners"
+    },
+    {
+      "size": 4,
+      "type": "near",
+      "sources": "wikipedia",
+      "snippet": "This is a List of exoplanets discovered in 2010.\nFor exoplanets detected only by radial velocity, the mass val"
+    },
+    {
+      "size": 4,
+      "type": "near",
+      "sources": "nasa",
+      "snippet": "Development\nHeliophysics research and exploration aims to explore the Sun-Earth system to understand the Sun a"
+    },
+    {
+      "size": 4,
+      "type": "near",
+      "sources": "nasa",
+      "snippet": "Webb is the premier observatory of the next decade, serving thousands of astronomers worldwide. It studies eve"
+    },
+    {
+      "size": 4,
+      "type": "near",
+      "sources": "nasa,orbit",
+      "snippet": "Resembling looming rain clouds on a stormy day, dark lanes of dust crisscross the giant elliptical galaxy Cent"
+    },
+    {
+      "size": 4,
+      "type": "near",
+      "sources": "orbit",
+      "snippet": "|Part of a series on|\n|Part of a series on|\nSpaceflight (also written space flight) is ballistic flight into o"
+    },
+    {
+      "size": 4,
+      "type": "near",
+      "sources": "orbit",
+      "snippet": "The world, it seems, is soon to see the first picture of a black hole.\nOn Wednesday, astronomers across the gl"
+    },
+    {
+      "size": 4,
+      "type": "near",
+      "sources": "orbit",
+      "snippet": "New observations by two Arizona State University astronomers using the Hubble Space Telescope have caught a re"
+    },
+    {
+      "size": 3,
+      "type": "exact",
+      "sources": "nasa",
+      "snippet": "Space Weather Commercial Observations Demonstration\nNASA's Heliophysics Division is accelerating the developme"
+    },
+    {
+      "size": 3,
+      "type": "exact",
+      "sources": "orbit",
+      "snippet": "A large asteroid visits our fair corner of the solar system this week, and with a little planning you may just"
+    },
+    {
+      "size": 3,
+      "type": "exact",
+      "sources": "orbit",
+      "snippet": "From the ESA/HUBBLE INFORMATION CENTRE\nAstronomers have discovered that the well-studied exoplanet WASP-12b re"
+    },
+    {
+      "size": 3,
+      "type": "exact",
+      "sources": "orbit",
+      "snippet": "Meteorite accumulation at Victoria Crater.\nCredit: Image courtesy of University of Stirling\nThe lack of liquid"
+    },
+    {
+      "size": 3,
+      "type": "exact",
+      "sources": "orbit",
+      "snippet": "Comets are the big “question marks” of observational astronomy. Some, such as Comet Hyakutake and the Great Da"
+    },
+    {
+      "size": 3,
+      "type": "exact",
+      "sources": "orbit",
+      "snippet": "Everybody gets a moon! With the discovery of a small moon orbiting the third-largest dwarf planet, all the lar"
+    },
+    {
+      "size": 3,
+      "type": "exact",
+      "sources": "orbit",
+      "snippet": "But consider, for a moment, the following information regarding asteroids: In the previous 12 years—thanks to "
+    }
+  ],
+  "contamination": {
+    "removed": {
+      "wikipedia": 49,
+      "nasa": 9,
+      "arxiv": 11,
+      "orbit": 1206
+    },
+    "residual_check_docs": 3000,
+    "residual_hits": 0
+  },
+  "eval": {
+    "by_type": {
+      "astrobench_mcq.jsonl / mcq_single_4": {
+        "items": 3846,
+        "with_answer_key": 0,
+        "median_q_words": 16.0,
+        "median_answer_words": NaN
+      },
+      "astroqa_en.jsonl / matching": {
+        "items": 78,
+        "with_answer_key": 0,
+        "median_q_words": 15.5,
+        "median_answer_words": NaN
+      },
+      "astroqa_en.jsonl / multi_choice": {
+        "items": 157,
+        "with_answer_key": 157,
+        "median_q_words": 12.0,
+        "median_answer_words": 13.0
+      },
+      "astroqa_en.jsonl / short_answer": {
+        "items": 231,
+        "with_answer_key": 231,
+        "median_q_words": 8.0,
+        "median_answer_words": 93.0
+      },
+      "astroqa_en.jsonl / single_choice_4": {
+        "items": 1297,
+        "with_answer_key": 1297,
+        "median_q_words": 13.0,
+        "median_answer_words": 2.0
+      },
+      "astroqa_en.jsonl / single_choice_5": {
+        "items": 402,
+        "with_answer_key": 402,
+        "median_q_words": 14.0,
+        "median_answer_words": 1.0
+      },
+      "astroqa_en.jsonl / terminology": {
+        "items": 323,
+        "with_answer_key": 323,
+        "median_q_words": 2.0,
+        "median_answer_words": 59.0
+      },
+      "astroqa_en.jsonl / true_false": {
+        "items": 317,
+        "with_answer_key": 317,
+        "median_q_words": 15.0,
+        "median_answer_words": NaN
+      }
+    },
+    "bucket_pct": {
+      "planets_moons": 25.89084348218313,
+      "sun": 19.440685611186286,
+      "stars": 38.114569237708615,
+      "galaxies": 24.026462186137422,
+      "cosmology": 10.614945121034431,
+      "exoplanets": 3.7287625920914147,
+      "missions_spacecraft": 5.8788152157570295,
+      "telescopes_equipment": 6.7959705307472555,
+      "observing_sky": 5.382649225680349,
+      "astrophotography": 0.40595399188092013,
+      "history": 2.074875958502481
+    },
+    "items": 6651
+  },
+  "gaps": {
+    "planets_moons": {
+      "% corpus docs": 61.048870179217175,
+      "% corpus tokens": 77.1996764412912,
+      "% eval items": 25.89084348218313,
+      "target_user_topic": "",
+      "under_represented (<5% docs)": ""
+    },
+    "sun": {
+      "% corpus docs": 51.15735500174383,
+      "% corpus tokens": 70.70961786972406,
+      "% eval items": 19.440685611186286,
+      "target_user_topic": "",
+      "under_represented (<5% docs)": ""
+    },
+    "stars": {
+      "% corpus docs": 58.02438919924373,
+      "% corpus tokens": 72.12693257161114,
+      "% eval items": 38.114569237708615,
+      "target_user_topic": "",
+      "under_represented (<5% docs)": ""
+    },
+    "galaxies": {
+      "% corpus docs": 35.12938023532579,
+      "% corpus tokens": 42.78998432550278,
+      "% eval items": 24.026462186137422,
+      "target_user_topic": "",
+      "under_represented (<5% docs)": ""
+    },
+    "cosmology": {
+      "% corpus docs": 23.397967362772512,
+      "% corpus tokens": 32.78919978864453,
+      "% eval items": 10.614945121034431,
+      "target_user_topic": "",
+      "under_represented (<5% docs)": ""
+    },
+    "exoplanets": {
+      "% corpus docs": 14.585793566782717,
+      "% corpus tokens": 23.284132705132986,
+      "% eval items": 3.7287625920914147,
+      "target_user_topic": "",
+      "under_represented (<5% docs)": ""
+    },
+    "missions_spacecraft": {
+      "% corpus docs": 46.78981601023049,
+      "% corpus tokens": 64.34016419762946,
+      "% eval items": 5.8788152157570295,
+      "target_user_topic": "",
+      "under_represented (<5% docs)": ""
+    },
+    "telescopes_equipment": {
+      "% corpus docs": 40.363329315376944,
+      "% corpus tokens": 56.266250609182386,
+      "% eval items": 6.7959705307472555,
+      "target_user_topic": "yes",
+      "under_represented (<5% docs)": ""
+    },
+    "observing_sky": {
+      "% corpus docs": 16.961690723415714,
+      "% corpus tokens": 32.72604944353837,
+      "% eval items": 5.382649225680349,
+      "target_user_topic": "yes",
+      "under_represented (<5% docs)": ""
+    },
+    "astrophotography": {
+      "% corpus docs": 1.6361444751060068,
+      "% corpus tokens": 5.204757476389707,
+      "% eval items": 0.40595399188092013,
+      "target_user_topic": "yes",
+      "under_represented (<5% docs)": "YES"
+    },
+    "history": {
+      "% corpus docs": 8.972484137230547,
+      "% corpus tokens": 23.136888394538477,
+      "% eval items": 2.074875958502481,
+      "target_user_topic": "",
+      "under_represented (<5% docs)": ""
+    }
+  },
+  "licenses": {
+    "Apache-2.0 / ODC-By 1.0 (FineWeb-Edu)": {
+      "docs": 121731,
+      "tokens": 146303440,
+      "% tokens": 86.39852553133032
+    },
+    "CC BY-SA 4.0": {
+      "docs": 9449,
+      "tokens": 11187867,
+      "% tokens": 6.606920607202592
+    },
+    "CC0 1.0 (arXiv metadata)": {
+      "docs": 29966,
+      "tokens": 9891514,
+      "% tokens": 5.841367946457796
+    },
+    "NASA (US gov, no copyright)": {
+      "docs": 2272,
+      "tokens": 1929526,
+      "% tokens": 1.1394687737647566
+    },
+    "NASA (US gov, no copyright) [third-party notice]": {
+      "docs": 15,
+      "tokens": 23228,
+      "% tokens": 0.013717141244537658
+    }
+  }
+}
