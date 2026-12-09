@@ -34,7 +34,7 @@ REQUIRED_PROCESSED = ["orbit.jsonl", "nasa.jsonl", "wikipedia.jsonl", "arxiv.jso
                       "general_chat.jsonl", "bright_stars.csv", "deep_sky.csv"]
 FINGERPRINTS = "eval_fingerprints.json"
 # Tools and caches are never data: model weights, ephemerides, checkpoints, temp files.
-EXCLUDE_SUFFIXES = {".bin", ".ftz", ".bsp", ".safetensors", ".pt", ".onnx", ".tmp", ".part", ".lock"}
+EXCLUDE_SUFFIXES = {".bin", ".ftz", ".bsp", ".safetensors", ".pt", ".onnx", ".tmp", ".part", ".lock", ".log"}  # tools, partial files, run logs
 EXCLUDE_NAMES = {"lid.176.bin", "lid.176.ftz"}
 
 

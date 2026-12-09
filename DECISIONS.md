@@ -54,7 +54,7 @@ of each section. **ACTIVE** = in effect; **SUPERSEDED** = replaced by a later en
 | # | Date | Decision | Reason | Status |
 |---|---|---|---|---|
 | D22 | 2026-12-08 | Releases go to `astro-data/releases/v{N}/` (git-ignored), eval package separately in `v{N}_eval/`; `eval_fingerprints.json` in main; MANIFEST with rows / bytes / sha256 and git commit; export refuses if code paths are dirty (unless `--allow-dirty`) or the version exists | Reproducibility plus eval isolation | ACTIVE |
-| D23 | 2026-12-08 | Releases **exclude tools and caches**: fastText `lid.176.bin`, `de421.bsp`, any `.bin/.ftz/.bsp/.safetensors/.pt/.onnx`, temp/lock files, dotfiles; only `data/processed`, eval files and docs are packaged | Tools are reproducible from their sources and aren't our data (licensing and size) | ACTIVE |
+| D23 | 2026-12-08 | Releases **exclude tools and caches**: fastText `lid.176.bin`, `de421.bsp`, any `.bin/.ftz/.bsp/.safetensors/.pt/.onnx`, temp/lock files, run logs (`.log`), dotfiles; only `data/processed`, eval files and docs are packaged | Tools are reproducible from their sources and aren't our data (licensing and size) | ACTIVE |
 
 ## Open questions
 
