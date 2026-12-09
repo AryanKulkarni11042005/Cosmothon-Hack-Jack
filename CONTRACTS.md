@@ -401,7 +401,8 @@ last-updated date shown).
   `push_to_hub_gguf(...)`, `save_pretrained_merged(..., save_method="merged_16bit")`.
 - **Version freeze:** the resolved versions are frozen in `training/requirements-train.txt`, and **both models install
   from that exact file** (GCP VM via `run_train.sh`, Kaggle fallback via the notebook). Every install keeps the machine
-  image's own torch/torchvision/torchaudio (pip constraints) and fails if CUDA is missing or torch changed.
+  image's own torch/torchvision/torchaudio (as constraints; uv on the VM, pip on Kaggle) and fails if CUDA is missing,
+  torch changed or got installed inside the venv.
 
 ---
 

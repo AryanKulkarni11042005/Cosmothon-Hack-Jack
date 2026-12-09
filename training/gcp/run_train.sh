@@ -23,8 +23,10 @@ log to runs/<date>-<model>-<mode>/.
                        on the VM's disk stays on the (stopped) disk; start the VM again to reach it.
 
 Needs: HF_TOKEN in the environment (read -s HF_TOKEN && export HF_TOKEN). The token is never written to disk.
-Environment: a venv at .venv-train (created with --system-site-packages so it reuses the image's torch);
-the image's torch/torchvision/torchaudio are passed to pip as constraints and must not change.
+Environment: uv (installed with the official installer if missing; pip only if uv can't be installed) creates
+.venv-train from the image's Python with --system-site-packages, so the image's torch is reused. The image's
+torch/torchvision/torchaudio are passed as constraints to every install; the run stops if torch changed, landed
+inside the venv, CUDA is unavailable or the GPU has no bf16.
 EOF
 }
 
@@ -94,17 +96,44 @@ trap finish EXIT
   nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
 } 2>&1 | tee "$LOG"
 
-# 1) venv that reuses the image's torch
+# 1) installer: uv (official installer if missing); pip only if uv can't be installed
+export UV_PYTHON_DOWNLOADS=never   # uv must use the image's Python (which sees the image's torch), never its own
+if ! command -v uv >/dev/null 2>&1; then
+  echo "== uv not found: installing it with the official installer (https://astral.sh/uv/install.sh)" | tee -a "$LOG"
+  if curl -LsSf https://astral.sh/uv/install.sh | sh >>"$LOG" 2>&1; then
+    export PATH="$HOME/.local/bin:$PATH"
+  else
+    echo "== uv installer failed (see run.log)" | tee -a "$LOG"
+  fi
+fi
+if command -v uv >/dev/null 2>&1; then
+  INSTALLER="uv $(uv --version | awk '{print $2}')"
+else
+  INSTALLER="pip (uv could not be installed)"
+fi
+echo "== installer: $INSTALLER" | tee -a "$LOG"
+
+# 2) venv from the image's Python, reusing the image's torch (--system-site-packages)
 VENV="$REPO_ROOT/.venv-train"
+IMAGE_PY="$(command -v "$PY")" || { echo "ERROR: $PY not found" | tee -a "$LOG"; exit 3; }
 if [[ ! -x "$VENV/bin/python" ]]; then
-  echo "== creating $VENV (--system-site-packages)" | tee -a "$LOG"
-  "$PY" -m venv --system-site-packages "$VENV" 2>&1 | tee -a "$LOG"
+  echo "== creating $VENV from $IMAGE_PY (--system-site-packages)" | tee -a "$LOG"
+  if [[ "$INSTALLER" == uv* ]]; then
+    uv venv --system-site-packages --python "$IMAGE_PY" "$VENV" 2>&1 | tee -a "$LOG"
+  else
+    "$IMAGE_PY" -m venv --system-site-packages "$VENV" 2>&1 | tee -a "$LOG"
+  fi
 fi
 # shellcheck disable=SC1091
 source "$VENV/bin/activate"
 VENV_PY="$VENV/bin/python"
+if [[ "$INSTALLER" == uv* ]]; then
+  INSTALL=(uv pip install --python "$VENV_PY")
+else
+  INSTALL=("$VENV_PY" -m pip install -q)
+fi
 
-# 2) the image's torch build becomes a hard pip constraint
+# 3) the image's torch build becomes a hard constraint for every install
 PREINSTALLED_TORCH="$("$VENV_PY" - <<'PYEOF'
 import json, importlib.metadata as md
 found = {}
@@ -118,16 +147,15 @@ PYEOF
 )"
 echo "== image torch: $PREINSTALLED_TORCH" | tee -a "$LOG"
 "$VENV_PY" -c "import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if 'torch' in d else 1)" "$PREINSTALLED_TORCH" \
-  || { echo "ERROR: no torch in the image; use a Deep Learning VM image with PyTorch + CUDA" | tee -a "$LOG"; exit 3; }
+  || { echo "ERROR: no torch visible from the venv; use a Deep Learning image with PyTorch + CUDA" | tee -a "$LOG"; exit 3; }
 CONSTRAINTS="$RUN_DIR/torch_constraints.txt"
 "$VENV_PY" -c "import json,sys; print('\n'.join(f'{k}=={v}' for k,v in json.loads(sys.argv[1]).items()))" "$PREINSTALLED_TORCH" > "$CONSTRAINTS"
 
-# 3) install pins + notebook runner, never touching torch
-echo "== pip install (constraints: $(tr '\n' ' ' < "$CONSTRAINTS"))" | tee -a "$LOG"
-"$VENV_PY" -m pip install -q --upgrade pip 2>&1 | tee -a "$LOG"
-"$VENV_PY" -m pip install -q -c "$CONSTRAINTS" -r training/requirements-train.txt nbconvert ipykernel matplotlib 2>&1 | tee -a "$LOG"
+# 4) install pins + notebook runner, never touching torch
+echo "== $INSTALLER install (constraints: $(tr '\n' ' ' < "$CONSTRAINTS"))" | tee -a "$LOG"
+"${INSTALL[@]}" -c "$CONSTRAINTS" -r training/requirements-train.txt nbconvert ipykernel matplotlib 2>&1 | tee -a "$LOG"
 CAUSAL_CONV1D="not attempted"
-if timeout 1500 "$VENV_PY" -m pip install -q -c "$CONSTRAINTS" --no-build-isolation causal-conv1d >>"$LOG" 2>&1 \
+if timeout 1500 "${INSTALL[@]}" -c "$CONSTRAINTS" --no-build-isolation causal-conv1d >>"$LOG" 2>&1 \
    && CC_VER="$("$VENV_PY" -c 'import causal_conv1d; print(causal_conv1d.__version__)' 2>>"$LOG")"; then
   CAUSAL_CONV1D="installed $CC_VER"
 else
@@ -135,19 +163,26 @@ else
 fi
 echo "== causal_conv1d: $CAUSAL_CONV1D" | tee -a "$LOG"
 
-# 4) verify: CUDA available, torch unchanged
-"$VENV_PY" - "$PREINSTALLED_TORCH" <<'PYEOF' 2>&1 | tee -a "$LOG"   # pipefail: a failed check exits here
-import json, sys, torch
-before = json.loads(sys.argv[1])["torch"]
-print(f"torch {torch.__version__} | torch.version.cuda {torch.version.cuda} | cuda available {torch.cuda.is_available()}")
-if not torch.cuda.is_available():
-    sys.exit("ERROR: CUDA is not available (check nvidia-smi / the GPU driver)")
-print(f"GPU {torch.cuda.get_device_name(0)} | bf16 supported {torch.cuda.is_bf16_supported()}")
+# 5) verify: image torch still in use and unchanged, CUDA available, bf16 supported
+"$VENV_PY" - "$PREINSTALLED_TORCH" "$VENV" <<'PYEOF' 2>&1 | tee -a "$LOG"   # pipefail: a failed check exits here
+import json, os, sys, torch
+before, venv = json.loads(sys.argv[1])["torch"], os.path.realpath(sys.argv[2])
+print(f"torch {torch.__version__} from {torch.__file__} | torch.version.cuda {torch.version.cuda} | "
+      f"cuda available {torch.cuda.is_available()}")
+if os.path.realpath(torch.__file__).startswith(venv + os.sep):
+    sys.exit(f"ERROR: the installer put its own torch into {venv}; the image's torch must be used. "
+             f"Delete {venv}, rerun, and report this if it happens again (constraints were in torch_constraints.txt)")
 if torch.__version__ != before:
     sys.exit(f"ERROR: torch changed during install: {before} -> {torch.__version__}")
+if not torch.cuda.is_available():
+    sys.exit("ERROR: CUDA is not available (check nvidia-smi / the GPU driver)")
+bf16 = torch.cuda.is_bf16_supported()
+print(f"GPU {torch.cuda.get_device_name(0)} | bf16 supported {bf16}")
+if not bf16:
+    sys.exit("ERROR: this GPU has no bf16; the plan trains both models in bf16 (DECISIONS D36). Use the L4 VM.")
 PYEOF
 
-# 5) config for the notebook (QUASAR_CONFIG_JSON overrides the config cell)
+# 6) config for the notebook (QUASAR_CONFIG_JSON overrides the config cell)
 case "$MODE" in
   smoke) CFG="{\"SMOKE_TEST\": true, \"MEMORY_PROBE\": false}" ;;
   probe) CFG="{\"SMOKE_TEST\": true, \"MEMORY_PROBE\": true, \"MAX_SEQ_LEN\": 3072}" ;;
@@ -155,10 +190,10 @@ case "$MODE" in
 esac
 PUSH_JSON=$([[ "$PUSH" == true && "$MODE" != "probe" ]] && echo true || echo false)
 export QUASAR_CONFIG_JSON="$("$VENV_PY" -c "import json,sys; c=json.loads(sys.argv[1]); c.update(MODEL_SIZE=sys.argv[2], PUSH_TO_HUB=sys.argv[3]=='true', GIT_COMMIT=sys.argv[4]); print(json.dumps(c))" "$CFG" "$MODEL" "$PUSH_JSON" "$(git rev-parse --short HEAD)")"
-export QUASAR_INSTALLED=1 QUASAR_PREINSTALLED_TORCH="$PREINSTALLED_TORCH" QUASAR_CAUSAL_CONV1D="$CAUSAL_CONV1D"
+export QUASAR_INSTALLED=1 QUASAR_PREINSTALLED_TORCH="$PREINSTALLED_TORCH" QUASAR_CAUSAL_CONV1D="$CAUSAL_CONV1D" QUASAR_INSTALLER="$INSTALLER"
 echo "== QUASAR_CONFIG_JSON=$QUASAR_CONFIG_JSON" | tee -a "$LOG"
 
-# 6) run the notebook headless
+# 7) run the notebook headless
 echo "== running notebook (no timeout); executed copy -> $RUN_DIR/executed.ipynb" | tee -a "$LOG"
 set +e
 "$VENV_PY" -m jupyter nbconvert --to notebook --execute notebooks/train_quasar.ipynb \

@@ -82,9 +82,9 @@ if MEMORY_PROBE and MODEL_SIZE != "2b":
     print("NOTE: the max_seq_len decision needs the probe on the 2B; this run probes", MODEL_SIZE)
 print(f"{BASE_MODEL} -> {OUTPUT_REPO}/{RUN_VERSION} | smoke={SMOKE_TEST} probe={MEMORY_PROBE} push={PUSH_TO_HUB} "
       f"| max_seq_len={MAX_SEQ_LEN}")'''),
-        md("## 2. Setup\n\nInstalls the exact versions from `training/requirements-train.txt` on **Kaggle** and on a "
-           "**Linux GPU VM** (e.g. the GCP L4 VM), always keeping the image's own torch/torchvision/torchaudio "
-           "(passed to pip as constraints). When `training/gcp/run_train.sh` already installed everything, this cell "
+        md("## 2. Setup\n\nInstalls the exact versions from `training/requirements-train.txt` on **Kaggle** (pip) and on a "
+           "**Linux GPU VM** (uv, installed if missing; pip only if uv can't be installed), always keeping the image's "
+           "own torch/torchvision/torchaudio (passed as constraints). When `training/gcp/run_train.sh` already installed everything, this cell "
            "only reads what it recorded. Locally on Windows the environment is already built (`training/.venv`)."),
         code(f'''import os, sys, json, platform, shutil, subprocess
 import importlib.metadata as _md
@@ -93,6 +93,7 @@ IS_LINUX_GPU_VM = (not IS_KAGGLE) and platform.system() == "Linux" and shutil.wh
 INSTALLED_BY_SCRIPT = os.environ.get("QUASAR_INSTALLED") == "1"   # set by training/gcp/run_train.sh
 FROZEN_PINS = {pins!r}   # from training/requirements-train.txt
 CAUSAL_CONV1D = "not attempted (local run)"
+INSTALLER = "none (local run)"
 PREINSTALLED_TORCH = {{}}
 
 def image_torch_versions():
@@ -104,11 +105,32 @@ def image_torch_versions():
             pass
     return found
 
-def install_causal_conv1d(constraints):
+def find_or_install_uv():
+    """uv on PATH, else the official installer; None if uv can't be installed (then pip is used)."""
+    uv = shutil.which("uv")
+    if uv:
+        return uv
+    try:
+        r = subprocess.run("curl -LsSf https://astral.sh/uv/install.sh | sh", shell=True, capture_output=True,
+                           text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        print("uv installer timed out")
+        return None
+    cand = os.path.expanduser("~/.local/bin/uv")
+    if r.returncode == 0 and os.path.exists(cand):
+        return cand
+    print("uv installer failed:", r.stderr.strip()[-300:])
+    return None
+
+def installer_cmd(uv):
+    # uv must use this kernel's Python (it sees the image's torch), never download its own
+    return [uv, "pip", "install", "--python", sys.executable] if uv else [sys.executable, "-m", "pip", "install", "-q"]
+
+def install_causal_conv1d(base_cmd, constraints):
     """Optional speed-up for Qwen3.5's conv layers. Failure is returned as a status, never fatal."""
     try:
-        r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-c", constraints,
-                            "--no-build-isolation", "causal-conv1d"], capture_output=True, text=True, timeout=1500)
+        r = subprocess.run([*base_cmd, "-c", constraints, "--no-build-isolation", "causal-conv1d"],
+                           capture_output=True, text=True, timeout=1500)
     except subprocess.TimeoutExpired:
         return "install failed: timed out after 25 min"
     if r.returncode != 0:
@@ -120,6 +142,7 @@ def install_causal_conv1d(constraints):
 if INSTALLED_BY_SCRIPT:
     PREINSTALLED_TORCH = json.loads(os.environ["QUASAR_PREINSTALLED_TORCH"])
     CAUSAL_CONV1D = os.environ.get("QUASAR_CAUSAL_CONV1D", "unknown (run_train.sh did not record it)")
+    INSTALLER = os.environ.get("QUASAR_INSTALLER", "unknown (run_train.sh did not record it)")
     print("installed by training/gcp/run_train.sh; image torch:", PREINSTALLED_TORCH)
 elif IS_KAGGLE or IS_LINUX_GPU_VM:
     where = "Kaggle" if IS_KAGGLE else "Linux GPU VM"
@@ -132,9 +155,14 @@ elif IS_KAGGLE or IS_LINUX_GPU_VM:
     print(f"{{where}}: keeping the image's", PREINSTALLED_TORCH)
     if not FROZEN_PINS:
         raise RuntimeError("training/requirements-train.txt has no pins; rebuild the notebook")
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-c", "torch_constraints.txt", *FROZEN_PINS],
+    uv = None if IS_KAGGLE else find_or_install_uv()   # Kaggle keeps pip; the VM uses uv when it can
+    os.environ["UV_PYTHON_DOWNLOADS"] = "never"
+    INSTALLER = (f"uv ({{uv}})" if uv else "pip") + ("" if IS_KAGGLE or uv else " (uv could not be installed)")
+    print("installer:", INSTALLER)
+    cmd = installer_cmd(uv)
+    subprocess.run([*cmd, "-c", "torch_constraints.txt", *FROZEN_PINS],
                    check=True)   # fails loudly if unsloth cannot work with the image's torch
-    CAUSAL_CONV1D = install_causal_conv1d("torch_constraints.txt")
+    CAUSAL_CONV1D = install_causal_conv1d(cmd, "torch_constraints.txt")
 else:
     print("local run: using the existing environment (training/.venv)")
 print("causal_conv1d:", CAUSAL_CONV1D)'''),
@@ -149,6 +177,10 @@ if not torch.cuda.is_available():
 print("GPU:", torch.cuda.get_device_name(0))
 if PREINSTALLED_TORCH and torch.__version__ != PREINSTALLED_TORCH["torch"]:
     raise RuntimeError(f"torch changed during install: {PREINSTALLED_TORCH['torch']} -> {torch.__version__}")
+if PREINSTALLED_TORCH and sys.prefix != sys.base_prefix and \
+        os.path.realpath(torch.__file__).startswith(os.path.realpath(sys.prefix) + os.sep):
+    raise RuntimeError(f"the installer put its own torch into this venv ({torch.__file__}); the image's torch must be "
+                       "used. Delete the venv and rerun")
 VERSIONS = {p: md.version(p) for p in ("unsloth", "unsloth_zoo", "torch", "transformers", "trl", "peft",
                                        "accelerate", "datasets", "bitsandbytes")}
 VERSIONS["python"] = platform.python_version()
@@ -586,7 +618,8 @@ if commit is None and not IS_KAGGLE:
     r = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
     commit = r.stdout.strip() if r.returncode == 0 else "unknown"
 data_version = "memory probe" if MEMORY_PROBE else ("smoke" if SMOKE_TEST else f"sft_{SFT_VERSION}")
-notes = [f"seq {seq_len}", f"peak {PEAK_GB:.2f} GB alloc / {PEAK_RESERVED_GB:.2f} GB reserved", f"causal_conv1d: {CAUSAL_CONV1D}"]
+notes = [f"seq {seq_len}", f"peak {PEAK_GB:.2f} GB alloc / {PEAK_RESERVED_GB:.2f} GB reserved",
+         f"installer: {INSTALLER}", f"causal_conv1d: {CAUSAL_CONV1D}"]
 if PROBE_RESULT:
     notes.append(f"probe headroom {PROBE_RESULT['headroom_gb']} GB of {PROBE_RESULT['gpu_total_gb']} GB, "
                  f"{PROBE_RESULT['sec_per_step (median, excl. step 1)']} s/step")
