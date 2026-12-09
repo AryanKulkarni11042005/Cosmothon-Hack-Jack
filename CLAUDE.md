@@ -53,8 +53,11 @@ corpus record has `reading_level` (beginner/intermediate/research), `topic_bucke
 - T4 and RTX 20-series are Turing → **no bf16, use fp16**. Use `bf16=is_bf16_supported(), fp16=not is_bf16_supported()`.
 - First steps on T4 can be slow while Qwen3.5's custom Triton kernels compile — normal.
 - Qwen3.5 small models have thinking mode off by default — keep it off.
-- Tool calls must use **Qwen3.5's native chat-template tool format** (render with the tokenizer's chat template,
-  passing `tools=`), so llama.cpp (`llama-server --jinja --reasoning off`) parses them at inference.
+- Tool calls use **Qwen3.5's native XML tool-call format** (`<tool_call><function=NAME><parameter=ARG>…`), produced by
+  rendering with the tokenizer's chat template and `tools=`. Tool-call `arguments` are JSON objects, not strings.
+  llama.cpp (`llama-server --jinja --reasoning off`) parses them at inference. Full format: `CONTRACTS.md`.
+- **Training and inference use the exact same tool definitions:** `contracts/tools_v1.json` (checksum in
+  `CONTRACTS.md` §4), passed as `tools=` when rendering training data and as `tools` in every llama-server request.
 
 ## Shared hyperparameters (both models)
 LoRA r=16, alpha=16, dropout=0, targets q/k/v/o/gate/up/down · lr 2e-4 cosine, warmup ~3% · 2 epochs (early stop

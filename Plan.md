@@ -17,10 +17,10 @@ User question
 Fine-tuned small model (Qwen3.5, GGUF Q4)
      │  decides which path to take
      ├── Fact question     → RAG: search our cleaned corpus (FAISS)
-     ├── "Tonight's sky"   → tool: sky_now(lat, lon, time)      [Skyfield]
+     ├── "Tonight's sky"   → tool: sky_now(lat, lon, datetime)  [Skyfield]
      ├── Telescope maths   → tool: scope_calc(...)
      ├── Object lookup     → tool: catalog("M42")
-     └── "What's that?"    → tool: identify(alt, az, ...)       [Point & Ask]
+     └── "What's that?"    → tool: identify(alt, az, lat, lon)  [Point & Ask]
      │
      ▼
 Grounded answer + sources, or "I'm not sure"
@@ -104,14 +104,14 @@ All decisions and their reasons are in `DECISIONS.md`. Read it before changing a
 
 ### Step 2: Tools
 
-Each tool has a fixed JSON input and output schema, written down in `CONTRACTS.md` before anyone builds against it.
+Each tool has a fixed JSON input and output schema, frozen as `tools_v1` in `CONTRACTS.md` (single copy: `contracts/tools_v1.json`). Training and inference use exactly that file.
 
 | Tool | What it does | Data |
 |---|---|---|
-| `sky_now(lat, lon, datetime)` | Visible planets, Moon phase, rise/set times, bright objects above the horizon | Skyfield + de421 |
-| `scope_calc(aperture, focal_length, eyepiece, ...)` | Magnification, true field of view, limiting magnitude, max useful magnification, "500 rule" exposure time | Formulas |
-| `catalog(name)` | Facts and position for Messier/NGC objects, planets and named stars | OpenNGC + HYG |
-| `identify(alt, az, lat, lon, datetime)` | Nearest bright objects to where the phone points (Point & Ask) | Skyfield + HYG |
+| `sky_now(lat, lon, datetime?)` | Sun, Moon phase and position, visible planets, bright stars above the horizon | Skyfield + de421 |
+| `scope_calc(aperture_mm, focal_length_mm, eyepiece_mm?, crop_factor?)` | Magnification, true field of view, exit pupil, limiting magnitude, max useful magnification, "500 rule" exposure time | Formulas |
+| `catalog(name)` | Facts and position for Messier/NGC objects and named stars (planets go to `sky_now`) | OpenNGC + HYG |
+| `identify(alt_deg, az_deg, lat, lon)` | Nearest Moon, planets, bright stars and deep-sky objects to where the phone points, right now (Point & Ask) | Skyfield + de421 + HYG + OpenNGC |
 
 Tools must be **deterministic and unit-tested**. These are the answers we can guarantee are correct.
 
@@ -122,7 +122,7 @@ Tools must be **deterministic and unit-tested**. These are the answers we can gu
 | Type | Share | What it teaches |
 |---|---|---|
 | Grounded Q&A | ~60% | Answer from a retrieved chunk, **in beginner language**, citing the source |
-| Tool-call conversations | ~20% | When and how to call `sky_now` / `scope_calc` / `catalog` / `identify`, using **Qwen3.5's native XML tool-call format** with real tool outputs |
+| Tool-call conversations | ~20% | When and how to call `sky_now` / `scope_calc` / `catalog` / `identify`, using **Qwen3.5's native XML tool-call format** with real tool outputs (format: `CONTRACTS.md`) |
 | Multi-turn follow-ups | ~10% | Carrying context ("Can I see *it* tonight?") over 2–3 turns |
 | "I don't know" | ~10% | Saying so when the context doesn't contain the answer, which lowers hallucination |
 | + General chat | ~500–1,000 rows of smol-smoltalk | Protects normal chat ability (naive domain fine-tuning has made earlier astronomy models *worse* than their base) |
