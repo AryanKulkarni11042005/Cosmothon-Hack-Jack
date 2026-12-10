@@ -90,6 +90,9 @@ def retrieve(user_msg: str, history: list) -> tuple[list[tuple[str, str, str]], 
         bm = f"BM25 #{h['bm25_rank']} ({h['bm25_score']:.2f})" if h["bm25_rank"] else "BM25 –"
         lines.append(f"{'[' + str(i) + ']' if used else '·'} **{c['title']}** ({c['source']}) · {vec} · {bm} · "
                      f"fused {h['fused']:.4f}")
+    for d in res.get("dropped", []):
+        lines.append(f"· skipped near-duplicate of [{d['dup_of']}] (containment {d['containment']:.2f}, "
+                     f"Jaccard {d['jaccard']:.2f}) `{d['chunk_id']}`")
     passages = [(h["chunk"]["source"], h["chunk"]["title"], h["chunk"]["text"]) for h in res["hits"]] if used else []
     LAST_TURN["retrieval"] = {**res, "used": used, "vec_ok": vec_ok, "bm25_ok": bm25_ok, "query": query}
     return passages, ["  \n".join(lines)], query
@@ -150,7 +153,7 @@ def respond(user_msg, history, city, lat, lon, use_location):
         # Probe one token without context: if the model starts a tool call, go the tool route without passages.
         try:
             probe = client.chat.completions.create(model="quasar", messages=[system_message(now, location)] + turns,
-                                                   tools=TOOLS, temperature=0.2, max_tokens=1)
+                                                   tools=TOOLS, temperature=0, max_tokens=1)
             first = probe.choices[0].message.content or ""
             if probe.choices[0].message.tool_calls or first.lstrip().startswith("<tool_call>"):
                 passages = []
@@ -171,7 +174,7 @@ def respond(user_msg, history, city, lat, lon, use_location):
     for _round in range(MAX_TOOL_ROUNDS + 1):
         t0 = time.time()
         try:
-            r = client.chat.completions.create(model="quasar", messages=msgs, tools=TOOLS, temperature=0.2,
+            r = client.chat.completions.create(model="quasar", messages=msgs, tools=TOOLS, temperature=0,
                                                max_tokens=700)
         except Exception as e:  # server not running / crashed: show it in the UI instead of a stack trace
             answer = f"⚠️ Couldn't reach llama-server at {SERVER}: {type(e).__name__}: {e}"

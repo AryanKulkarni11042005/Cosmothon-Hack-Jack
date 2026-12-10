@@ -63,3 +63,6 @@ app/data/
 models/
 .venv-app/
 .gradio/
+
+# --- Eval outputs (predictions reference eval items; never commit) ---
+eval/results/

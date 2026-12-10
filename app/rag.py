@@ -9,6 +9,7 @@ Passages go to system_message(now, location, passages) as [(source, title, text)
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 
@@ -17,6 +18,24 @@ DATA = Path(__file__).resolve().parent / "data"
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 CANDIDATES = 20   # top-n from each retriever before fusion
 RRF_K = 60
+# Query-time dedupe: drop a candidate whose word 5-grams are >= 60% contained in a higher-ranked kept one (or vice
+# versa): containment = |A & B| / min(|A|, |B|). Jaccard misses copies of one article with different boilerplate tails
+# (the two "It's the brightest planet" ORBIT copies: Jaccard 0.50, containment 0.87).
+DEDUP_CONTAINMENT = 0.6
+_WORD = re.compile(r"\w+")
+
+
+def shingles(text: str, n: int = 5) -> set[str]:
+    w = _WORD.findall(text.lower())
+    return {" ".join(w[i:i + n]) for i in range(max(len(w) - n + 1, 1))}
+
+
+def jaccard(a: set, b: set) -> float:
+    return len(a & b) / len(a | b) if a and b else 0.0
+
+
+def containment(a: set, b: set) -> float:
+    return len(a & b) / min(len(a), len(b)) if a and b else 0.0
 
 
 class Retriever:
@@ -72,6 +91,7 @@ class Retriever:
         """Top-k chunks. mode "hybrid" (RRF of vector + BM25) or "vector".
 
         Returns {"hits": [{"chunk", "vec_rank", "vec_score", "bm25_rank", "bm25_score", "fused"}, ...],
+                 "dropped": [{"chunk_id", "dup_of" (1-based hit), "containment", "jaccard"}, ...] near-dups skipped,
                  "best_vec": top-1 cosine, "best_bm25": top-1 BM25 score (None in vector mode),
                  "ms": {"vector": ..., "bm25": ..., "total": ...}, "mode": mode}
         Ranks are 1-based within each retriever's top-20 (None = not in that list)."""
@@ -94,7 +114,21 @@ class Retriever:
             order = sorted(rows, key=lambda i: -rows[i]["vec_score"])
         else:                  # RRF; ties broken by the vector rank
             order = sorted(rows, key=lambda i: (-rows[i]["fused"], rows[i]["vec_rank"] or 10**6))
-        hits = [{"chunk": self.chunks[i], **rows[i]} for i in order[:k]]
-        return {"hits": hits, "best_vec": vec[0][1] if vec else None,
+        # Query-time dedupe (no index change): walk the fused order, keep a candidate only if it is not a near-duplicate
+        # (word 5-gram containment >= DEDUP_CONTAINMENT) of one already kept; stop at k. Neighbouring chunks of the same
+        # doc are kept: they share only the ~200-char overlap and often carry the context the other one lacks.
+        hits, dropped, kept_sh = [], [], []
+        for i in order:
+            sh = shingles(self.chunks[i]["text"])
+            dup = max(((containment(sh, ks), n) for n, ks in enumerate(kept_sh)), default=(0.0, None))
+            if dup[0] >= DEDUP_CONTAINMENT:
+                dropped.append({"chunk_id": self.chunks[i]["id"], "dup_of": dup[1] + 1, "containment": round(dup[0], 3),
+                                "jaccard": round(jaccard(sh, kept_sh[dup[1]]), 3)})
+                continue
+            hits.append({"chunk": self.chunks[i], **rows[i]})
+            kept_sh.append(sh)
+            if len(hits) == k:
+                break
+        return {"hits": hits, "dropped": dropped, "best_vec": vec[0][1] if vec else None,
                 "best_bm25": (bm[0][1] if bm else 0.0) if mode == "hybrid" else None, "mode": mode,
                 "ms": {"vector": (t1 - t0) * 1000, "bm25": (t2 - t1) * 1000, "total": (time.time() - t0) * 1000}}

@@ -24,7 +24,9 @@ We train TWO sizes on IDENTICAL data and settings so the only variable is model 
 | Data release v1 (corpus, catalogs, general chat, eval_fingerprints) | HF dataset `AryanKulkarni1104/quasar-astro-data` (private), folder `v1/` | exists |
 | Eval package (`v1_eval`) | HF dataset `AryanKulkarni1104/quasar-astro-data-eval` (private). **Do not download on training machines** | exists |
 | SFT dataset | HF dataset `AryanKulkarni1104/quasar-sft` (private), `v1/train.jsonl`, `v1/val.jsonl` | not created yet |
-| Trained models | HF models `AryanKulkarni1104/quasar-mini-0.8b`, `AryanKulkarni1104/quasar-2b` (private) | not created yet |
+| Quasar-Mini v1 | HF model `AryanKulkarni1104/quasar-mini-0.8b`, `v1/` (adapter, merged_16bit, gguf Q4_K_M + Q8_0, checkpoints); trained on the GCP L4 | exists (**repo is currently PUBLIC**, plan says private: team to decide) |
+| Quasar v1 (2B) | HF model `AryanKulkarni1104/quasar-2b` (private) | not created yet |
+| Evals | `eval/run_astroqa.py` → `eval/RESULTS.md`; runs only on the eval machine, eval data only in the HF cache (D38) | |
 
 Data release v1 key numbers (source of truth: `v1/MANIFEST.json` + `v1/data/clean_stats.json`): **163,433** clean
 docs, **~169.3M tokens** (Wikipedia 9,449 · NASA 2,287 · arXiv 29,966 · ORBIT 121,731 = 86% of tokens), 1,000
