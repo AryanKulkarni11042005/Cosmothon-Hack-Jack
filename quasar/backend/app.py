@@ -1,0 +1,253 @@
+"""FastAPI server for Quasar: SSE chat with RAG + deterministic tools + Point & Ask."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from ..config import LLM_BASE_URL, MODEL_NAME, RAG_DIR, REPO_ROOT
+from ..eval.metrics import verify_claims_against_evidence
+from ..rag.retriever import Retriever
+from ..tools import catalog, execute_tool, identify
+from .llm_client import LLMClient
+from .schemas import ChatRequest, HealthResponse, IdentifyRequest
+
+log = logging.getLogger("quasar.backend")
+
+SYSTEM_PROMPT = (
+    "You are Quasar, an offline astronomy assistant for beginners. Explain concepts clearly in plain language, "
+    "cite provided reference passages when answering factual questions, use the exact numbers returned by astronomy "
+    "tools, and honestly say when you are unsure if the context does not cover the question."
+)
+
+
+def _sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _load_optional_retriever(rag_dir: Path = RAG_DIR) -> Retriever | None:
+    if (rag_dir / "index.faiss").exists() and (rag_dir / "chunks.offsets.npy").exists():
+        try:
+            return Retriever(rag_dir)
+        except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as exc:
+            log.warning("Failed to load RAG index from %s: %s", rag_dir, exc)
+    return None
+
+
+def _offline_fallback_answer(question: str, sources: list[dict], tool_results: list[dict]) -> str:
+    """Deterministic fallback answer when llama-server is not running locally."""
+    parts = []
+    if tool_results:
+        for tr in tool_results:
+            parts.append(f"Tool `{tr['tool']}` returned:\n```json\n{json.dumps(tr['result'], indent=2)}\n```")
+    if sources:
+        top = sources[0]
+        excerpt = " ".join(top["text"].split())[:360]
+        parts.append(f"From **{top.get('title') or top['source']}** ({top['source']}): {excerpt}...")
+    if not parts:
+        parts.append(
+            "The local `llama-server` LLM is not connected yet and no RAG index is loaded. "
+            "Start `llama-server` on QUASAR_LLM_URL or build `data/rag/index.faiss` to enable full answers."
+        )
+    return "\n\n".join(parts)
+
+
+def create_app(*, rag_dir: Path = RAG_DIR, llm_client: LLMClient | None = None) -> FastAPI:
+    app = FastAPI(title="Quasar Astronomy API", version="0.1.0")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    app.state.retriever = _load_optional_retriever(rag_dir)
+    app.state.llm = llm_client or LLMClient(base_url=LLM_BASE_URL, model=MODEL_NAME)
+
+    @app.get("/api/health", response_model=HealthResponse)
+    async def health() -> HealthResponse:
+        ret: Retriever | None = app.state.retriever
+        llm_ok = await app.state.llm.is_reachable()
+        return HealthResponse(
+            status="ok",
+            model=app.state.llm.model,
+            rag_chunks=ret.n_chunks if ret else 0,
+            llm_reachable=llm_ok,
+        )
+
+    @app.post("/api/tools/{tool_name}")
+    async def run_tool_direct(tool_name: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return await asyncio.to_thread(execute_tool, tool_name, payload)
+
+    @app.post("/api/identify")
+    async def point_and_ask(req: IdentifyRequest) -> dict[str, Any]:
+        ident = await asyncio.to_thread(
+            identify,
+            alt_deg=req.alt_deg,
+            az_deg=req.az_deg,
+            lat=req.lat,
+            lon=req.lon,
+            datetime=req.datetime,
+            radius_deg=req.radius_deg,
+        )
+        if "error" in ident:
+            return {"identification": ident, "explanation": ident["error"], "sources": []}
+
+        best = ident.get("best_match")
+        sources: list[dict] = []
+        cat_info: dict | None = None
+        if best:
+            raw_name = best["name"].split(" (")[0]
+            cat_info = await asyncio.to_thread(catalog, raw_name)
+            ret: Retriever | None = app.state.retriever
+            if ret is not None:
+                sources = await asyncio.to_thread(ret.retrieve, raw_name, 2)
+
+        if not req.explain or not best:
+            msg = (
+                f"No bright star, planet, Moon, or Messier object found within {req.radius_deg}° of "
+                f"alt {req.alt_deg:.1f}°, az {req.az_deg:.1f}°."
+                if not best
+                else f"Nearest match: {best['name']} ({best['angular_separation_deg']}° away)."
+            )
+            return {"identification": ident, "catalog": cat_info, "explanation": msg, "sources": sources}
+
+        explanation = None
+        if await app.state.llm.is_reachable():
+            try:
+                ctx_text = "\n".join(s["text"] for s in sources[:2])
+                prompt = (
+                    f"The user pointed their phone at alt {req.alt_deg:.1f}°, az {req.az_deg:.1f}° "
+                    f"({ident['pointing']['direction']}). Best match:\n{json.dumps(best)}\n"
+                    f"Catalog details:\n{json.dumps(cat_info)}\n"
+                    + (f"Reference:\n{ctx_text}\n" if ctx_text else "")
+                    + "\nGive a warm, beginner-friendly 2-3 sentence explanation of what this object is and what to notice."
+                )
+                res = await app.state.llm.complete_with_tools(
+                    [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
+                    use_tools=False,
+                    max_tokens=220,
+                )
+                explanation = res["content"]
+            except httpx.HTTPError:
+                explanation = None
+
+        if not explanation:
+            mag_str = f"magnitude {best['magnitude']}" if best.get("magnitude") is not None else "naked-eye planet"
+            con_str = f" in {best['constellation']}" if best.get("constellation") else ""
+            explanation = (
+                f"You're pointing near **{best['name']}** ({best['kind']}{con_str}, {mag_str}), "
+                f"located {best['angular_separation_deg']}° from your aim at altitude {best['alt_deg']}°, "
+                f"azimuth {best['az_deg']}°."
+            )
+
+        return {"identification": ident, "catalog": cat_info, "explanation": explanation, "sources": sources}
+
+    @app.post("/api/chat")
+    async def chat_stream(req: ChatRequest) -> StreamingResponse:
+        async def event_gen() -> AsyncIterator[str]:
+            ret: Retriever | None = app.state.retriever
+            llm: LLMClient = app.state.llm
+            user_query = next((m.content for m in reversed(req.messages) if m.role == "user"), "")
+            sources: list[dict] = []
+            tool_results: list[dict] = []
+            evidence_texts: list[str] = []
+
+            try:
+                if req.use_rag and ret is not None and user_query.strip():
+                    yield _sse("status", {"stage": "retrieving", "detail": "Searching astronomy corpus..."})
+                    sources = await asyncio.to_thread(ret.retrieve, user_query, 4)
+                    evidence_texts.extend(s["text"] for s in sources)
+                    yield _sse("sources", {"sources": sources})
+
+                loc_note = (
+                    f"\nObserver location: lat={req.location.lat}, lon={req.location.lon}."
+                    if req.location is not None
+                    else ""
+                )
+                ctx_block = (
+                    "\n\nRetrieved reference passages:\n"
+                    + "\n---\n".join(
+                        f"[{s.get('title') or s['source']} | {s.get('url') or s['chunk_id']}]\n{s['text']}"
+                        for s in sources
+                    )
+                    if sources
+                    else ""
+                )
+                llm_messages: list[dict[str, Any]] = [
+                    {"role": "system", "content": SYSTEM_PROMPT + loc_note + ctx_block},
+                    *[{"role": m.role, "content": m.content} for m in req.messages if m.role != "system"],
+                ]
+
+                llm_ok = await llm.is_reachable()
+                answer_chunks: list[str] = []
+
+                if llm_ok:
+                    if req.use_tools:
+                        for _ in range(3):
+                            yield _sse("status", {"stage": "tool_call", "detail": "Checking if astronomy tools are needed..."})
+                            turn = await llm.complete_with_tools(llm_messages, use_tools=True)
+                            if not turn["tool_calls"]:
+                                if turn["content"]:
+                                    answer_chunks.append(turn["content"])
+                                    yield _sse("token", {"text": turn["content"]})
+                                break
+                            llm_messages.append({"role": "assistant", "content": turn["content"] or ""})
+                            for tc in turn["tool_calls"]:
+                                t_res = await asyncio.to_thread(execute_tool, tc["name"], tc["arguments"])
+                                rec = {"tool": tc["name"], "args": tc["arguments"], "result": t_res}
+                                tool_results.append(rec)
+                                t_json = json.dumps(t_res, ensure_ascii=False)
+                                evidence_texts.append(t_json)
+                                yield _sse("tool_result", rec)
+                                llm_messages.append({"role": "tool", "name": tc["name"], "content": t_json})
+
+                    if not answer_chunks:
+                        yield _sse("status", {"stage": "generating", "detail": "Streaming answer..."})
+                        async for tok in llm.stream_chat(llm_messages):
+                            answer_chunks.append(tok)
+                            yield _sse("token", {"text": tok})
+                else:
+                    yield _sse("status", {"stage": "generating", "detail": "Running offline fallback (llama-server offline)..."})
+                    fallback = _offline_fallback_answer(user_query, sources, tool_results)
+                    for word in fallback.split(" "):
+                        chunk = word + " "
+                        answer_chunks.append(chunk)
+                        yield _sse("token", {"text": chunk})
+                        await asyncio.sleep(0.005)
+
+                full_answer = "".join(answer_chunks).strip()
+                claims = verify_claims_against_evidence(full_answer, evidence_texts)
+                yield _sse(
+                    "done",
+                    {
+                        "answer": full_answer,
+                        "sources": sources,
+                        "tool_calls": tool_results,
+                        "claims": claims,
+                    },
+                )
+            except Exception as exc:
+                log.exception("Chat stream error")
+                yield _sse("error", {"message": str(exc)})
+
+        return StreamingResponse(event_gen(), media_type="text/event-stream")
+
+    dist_dir = REPO_ROOT / "frontend" / "dist"
+    if dist_dir.exists():
+        app.mount("/", StaticFiles(directory=str(dist_dir), html=True), name="frontend")
+
+    return app
+
+
+app = create_app()

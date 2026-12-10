@@ -21,12 +21,19 @@ dist/
 .mypy_cache/
 .ruff_cache/
 
-# --- Model / tokenizer / HF caches ---
+# --- Model / tokenizer / HF / index / weight caches ---
 .cache/
 hf_cache/
 *.bin
 *.bsp
 *.safetensors
+*.faiss
+*.gguf
+
+# --- Frontend ---
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
 
 # --- Notebooks ---
 .ipynb_checkpoints/

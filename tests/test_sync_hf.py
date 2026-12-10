@@ -1,0 +1,54 @@
+"""Tests for private Hugging Face sync guardrails and lean AWS bundle packing."""
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from quasar import sync_hf
+
+
+def test_ensure_private_repo_blocks_public_repo():
+    class _PublicApi:
+        def create_repo(self, *a, **kw):
+            pass
+
+        def repo_info(self, *a, **kw):
+            return SimpleNamespace(private=False)
+
+    with pytest.raises(RuntimeError, match="PUBLIC"):
+        sync_hf.ensure_private_repo(_PublicApi(), "someone/public-repo")
+
+
+def test_ensure_private_repo_allows_private_repo():
+    class _PrivateApi:
+        def create_repo(self, *a, **kw):
+            self.created_private = kw.get("private")
+
+        def repo_info(self, *a, **kw):
+            return SimpleNamespace(private=True)
+
+    api = _PrivateApi()
+    sync_hf.ensure_private_repo(api, "TearCake/quasar-artifacts")
+    assert api.created_private is True
+
+
+def test_data_aws_bundle_round_trip(tmp_path: Path):
+    v1_src = tmp_path / "v1_src"
+    (v1_src / "data").mkdir(parents=True)
+    (v1_src / "data" / "corpus_clean.jsonl").write_text('{"id":"1","text":"mars"}\n', encoding="utf-8")
+    (v1_src / "data" / "orbit.jsonl").write_text("unused raw orbit\n", encoding="utf-8")
+    (v1_src / "data" / "bright_stars.csv").write_text("id,name\n1,Sirius\n", encoding="utf-8")
+    (v1_src / "eval_fingerprints.json").write_text('{"hashes":[]}', encoding="utf-8")
+
+    stage = tmp_path / "stage"
+    sync_hf.prepare_data_aws_bundle(v1_src, stage)
+    assert (stage / "data" / "corpus_clean.jsonl.gz").exists()
+    assert not (stage / "data" / "orbit.jsonl").exists()
+
+    v1_dst = tmp_path / "v1_dst"
+    sync_hf.unpack_data_aws_bundle(stage, v1_dst)
+    assert (v1_dst / "data" / "corpus_clean.jsonl").read_text(encoding="utf-8") == '{"id":"1","text":"mars"}\n'
+    assert (v1_dst / "data" / "bright_stars.csv").read_text(encoding="utf-8") == "id,name\n1,Sirius\n"
+    assert (v1_dst / "eval_fingerprints.json").read_text(encoding="utf-8") == '{"hashes":[]}'
