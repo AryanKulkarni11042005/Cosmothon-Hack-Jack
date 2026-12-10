@@ -3,6 +3,7 @@
     python eval/run_astroqa.py --limit 50                 # dry run: 50 questions (seed 42), all configurations
     python eval/run_astroqa.py                            # full run, all configurations -> eval/RESULTS.md
     python eval/run_astroqa.py --configs b c --limit 50   # a subset of configurations
+    (reruns resume: questions already in eval/results/<config>.jsonl are skipped; --fresh starts over)
 
 Configurations (temperature 0, answer letter only):
     a  base Qwen3.5-0.8B Q8_0 (unsloth/Qwen3.5-0.8B-GGUF)   no RAG
@@ -152,12 +153,29 @@ class Server:
 
 
 # ----------------------------------------------------------------------------- run
-def run_config(name: str, server: Server, questions: list[dict], retriever, out: Path) -> list[dict]:
+def run_config(name: str, server: Server, questions: list[dict], retriever, out: Path, fresh: bool) -> list[dict]:
     model_key, use_rag, desc = CONFIGS[name]
     import app   # the app's gate thresholds (RAG_THRESHOLD, BM25_THRESHOLD)
+    done: dict[str, dict] = {}
+    if out.exists() and not fresh:   # resume: keep answers already written (one JSON line per question)
+        with open(out, encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    try:
+                        p = json.loads(line)
+                    except json.JSONDecodeError:   # a line cut off by a crash: answer that question again
+                        print(f"  [{name}] skipping a truncated line in {out.name}")
+                        continue
+                    done[p["id"]] = p
+        wanted = {q["id"] for q in questions}
+        done = {k: v for k, v in done.items() if k in wanted}
+        print(f"  [{name}] resuming: {len(done)} of {len(questions)} already answered")
     preds = []
-    with open(out, "w", encoding="utf-8") as f:
+    with open(out, "w" if fresh or not done else "a", encoding="utf-8") as f:
         for i, q in enumerate(questions, 1):
+            if q["id"] in done:
+                preds.append(done[q["id"]])
+                continue
             um = user_message(q)
             passages, gate = None, None
             if use_rag:
@@ -181,6 +199,7 @@ def run_config(name: str, server: Server, questions: list[dict], retriever, out:
                  "prompt_tokens": r.get("usage", {}).get("prompt_tokens"), "seconds": round(time.time() - t0, 3)}
             preds.append(p)
             f.write(json.dumps(p, ensure_ascii=False) + "\n")
+            f.flush()   # every answer is on disk as soon as it exists (a crash loses nothing)
             if i % 100 == 0:
                 acc = sum(x["correct"] for x in preds) / len(preds)
                 print(f"  [{name}] {i}/{len(questions)} acc so far {acc:.3f}", flush=True)
@@ -243,6 +262,7 @@ def main() -> None:
     ap.add_argument("--configs", nargs="+", default=list(CONFIGS), choices=list(CONFIGS))
     ap.add_argument("--limit", type=int, help="random sample of N questions (dry run)")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--fresh", action="store_true", help="ignore existing results files and start over")
     a = ap.parse_args()
     RESULTS.mkdir(parents=True, exist_ok=True)
     questions = load_questions(a.limit, a.seed)
@@ -259,7 +279,7 @@ def main() -> None:
         try:
             for c in [c for c in a.configs if CONFIGS[c][0] == model_key]:
                 print(f"== ({c}) {CONFIGS[c][2]} | {MODELS[model_key].name} | llama-server {build}")
-                all_preds[c] = run_config(c, server, questions, retriever, RESULTS / f"{tag}{c}.jsonl")
+                all_preds[c] = run_config(c, server, questions, retriever, RESULTS / f"{tag}{c}.jsonl", a.fresh)
         finally:
             server.stop()
     all_preds = {c: all_preds[c] for c in a.configs}

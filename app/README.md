@@ -42,10 +42,11 @@ index the app still runs, with RAG off (the trace panel says so); without `bm25/
 
 Terminal 1, the model:
 ```bash
-llama-server -m models/v1/gguf/quasar-mini-0.8b-v1.Q4_K_M.gguf --jinja --reasoning off -c 4096 --port 8080
+/d/tools/llama.cpp-b13145-cuda12.4/llama-server.exe -m models/v1/gguf/quasar-mini-0.8b-v1.Q8_0.gguf -ngl 99 --jinja --reasoning off -c 4096 --port 8080
 ```
 `--jinja` makes it use the model's own chat template and parse its tool calls; `--reasoning off` keeps thinking mode
 off (as in training) and stops tool calls landing in the reasoning field.
+
 
 Terminal 2, the UI:
 ```bash

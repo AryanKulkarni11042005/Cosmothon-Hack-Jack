@@ -84,6 +84,9 @@ checkpoint every ~200 steps pushed to HF.
   Code branch: **`aryan-branch`**. The script installs with **uv** (pip only if uv can't be installed) into
   `.venv-train` (`--system-site-packages`), keeps the image's torch via constraints, and installs
   `training/requirements-train.txt`.
+- **Quasar (2B) on a local Windows/Linux PC** with a bf16 NVIDIA GPU (RTX 30/40/50, ≥ 8 GB; 12 GB+ recommended):
+  `training/train_2b.ipynb` (D40). Same settings as the 0.8B v1 run, checked automatically; `MAX_SEQ_LEN` must be
+  confirmed first.
 - **Quasar-Mini (0.8B): local RTX 3050 4 GB**, bf16, `training/.venv`, at the shared max_seq_len (accepted 1.92 GB headroom
   exception at 3072, D34); if a real run runs out of memory it resumes on the L4.
 - A GPU VM bills while it runs: set a budget alert, use `--shutdown` for long runs, delete the VM when done.

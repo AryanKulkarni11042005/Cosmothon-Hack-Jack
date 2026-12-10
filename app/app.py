@@ -28,6 +28,7 @@ sys.path.insert(0, str(REPO / "training"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sft_checks import load_tools_v1, system_message  # noqa: E402  (same builder as training)
 import tools  # noqa: E402
+from dates import fix_sky_datetime  # noqa: E402  (D39: the app, not the model, resolves the day)
 from rag import DATA as RAG_DATA, Retriever  # noqa: E402
 
 TOOLS = load_tools_v1(str(REPO / "contracts" / "tools_v1.json"))
@@ -192,6 +193,12 @@ def respond(user_msg, history, city, lat, lon, use_location):
         if not calls:
             answer = clean(msg.content)
             break
+        for c in calls:   # sft_v1 never taught "tomorrow"/weekdays/dates: fix the day deterministically (D39)
+            if c["name"] == "sky_now":
+                c["arguments"], note = fix_sky_datetime(c["arguments"], user_msg, datetime.fromisoformat(now))
+                if note:
+                    trace.append(f"📅 _{note}_")
+                    LAST_TURN.setdefault("date_notes", []).append(note)
         msgs.append({"role": "assistant", "content": clean(msg.content),
                      "tool_calls": [{"id": c["id"], "type": "function",
                                      "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}}
