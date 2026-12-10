@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 from quasar.eval.metrics import (
@@ -16,6 +17,7 @@ from quasar.eval.skybench import build_skybench
 from quasar.sft.decontaminate import Decontaminator, _h, normalize
 from quasar.sft.quality import build_sft_v1
 from quasar.tools import format_xml_tool_call
+from quasar.train.train_sft import build_sft_kwargs
 
 
 def test_decontaminator_flags_13gram_and_short_phrase(tmp_path: Path):
@@ -131,3 +133,103 @@ def test_run_eval_extracts_openai_and_xml_tool_calls():
 
     xml_msg = {"content": format_xml_tool_call("catalog", {"name": "M31"})}
     assert _extract_tool_calls(xml_msg) == [{"name": "catalog", "arguments": {"name": "M31"}}]
+
+
+def test_build_sft_kwargs_adapts_legacy_and_modern_trl(tmp_path: Path):
+    @dataclass
+    class _ModernCfg:
+        output_dir: str = ""
+        max_length: int = 1024
+        dataset_text_field: str = "text"
+        packing: bool = False
+        per_device_train_batch_size: int = 4
+        per_device_eval_batch_size: int = 4
+        gradient_accumulation_steps: int = 4
+        learning_rate: float = 2e-4
+        lr_scheduler_type: str = "cosine"
+        warmup_steps: float = 0.0
+        num_train_epochs: int = 2
+        bf16: bool = True
+        fp16: bool = False
+        logging_steps: int = 10
+        eval_strategy: str = "steps"
+        eval_steps: int = 200
+        save_strategy: str = "steps"
+        save_steps: int = 200
+        save_total_limit: int = 3
+        load_best_model_at_end: bool = True
+        metric_for_best_model: str = "eval_loss"
+        report_to: str = "none"
+        seed: int = 42
+
+    class _ModernTrainer:
+        def __init__(self, model=None, processing_class=None, train_dataset=None, eval_dataset=None, args=None):
+            pass
+
+    class _FakeProc:
+        tokenizer = "inner_tok"
+
+    cfg_kw, trn_kw = build_sft_kwargs(
+        sft_config_cls=_ModernCfg,
+        sft_trainer_cls=_ModernTrainer,
+        output_dir=tmp_path,
+        max_seq_length=2048,
+        batch_size=4,
+        grad_accum=4,
+        epochs=2,
+        lr=2e-4,
+        save_steps=200,
+        use_bf16=True,
+        tokenizer=_FakeProc(),
+    )
+    assert cfg_kw["max_length"] == 2048
+    assert "max_seq_length" not in cfg_kw
+    assert cfg_kw["warmup_steps"] == 0.03
+    assert "warmup_ratio" not in cfg_kw
+    assert trn_kw == {"processing_class": "inner_tok"}
+
+    @dataclass
+    class _LegacyCfg:
+        output_dir: str = ""
+        max_seq_length: int = 1024
+        per_device_train_batch_size: int = 4
+        per_device_eval_batch_size: int = 4
+        gradient_accumulation_steps: int = 4
+        learning_rate: float = 2e-4
+        lr_scheduler_type: str = "cosine"
+        warmup_ratio: float = 0.03
+        num_train_epochs: int = 2
+        bf16: bool = False
+        fp16: bool = True
+        logging_steps: int = 10
+        evaluation_strategy: str = "steps"
+        eval_steps: int = 200
+        save_strategy: str = "steps"
+        save_steps: int = 200
+        save_total_limit: int = 3
+        load_best_model_at_end: bool = True
+        metric_for_best_model: str = "eval_loss"
+        report_to: str = "none"
+        seed: int = 42
+
+    class _LegacyTrainer:
+        def __init__(self, model=None, tokenizer=None, dataset_text_field=None, packing=False, args=None):
+            pass
+
+    lcfg_kw, ltrn_kw = build_sft_kwargs(
+        sft_config_cls=_LegacyCfg,
+        sft_trainer_cls=_LegacyTrainer,
+        output_dir=tmp_path,
+        max_seq_length=2048,
+        batch_size=4,
+        grad_accum=4,
+        epochs=2,
+        lr=2e-4,
+        save_steps=200,
+        use_bf16=False,
+        tokenizer="raw_tok",
+    )
+    assert lcfg_kw["max_seq_length"] == 2048
+    assert lcfg_kw["warmup_ratio"] == 0.03
+    assert lcfg_kw["evaluation_strategy"] == "steps"
+    assert ltrn_kw == {"dataset_text_field": "text", "packing": False, "tokenizer": "raw_tok"}

@@ -6,9 +6,108 @@ Example (on AWS g5.xlarge A10G / g6.xlarge L4 / g4dn.xlarge T4):
 from __future__ import annotations
 
 import argparse
+import inspect
+from dataclasses import fields, is_dataclass
 from pathlib import Path
 
 from ..config import MODEL_NAME, MODELS_DIR, SFT_DIR
+
+
+def _accepted_kwargs(cls: type) -> set[str]:
+    """Return all explicit constructor/dataclass field names accepted across `cls`'s MRO."""
+    keys: set[str] = set()
+    for base in cls.__mro__:
+        if base is object:
+            continue
+        if is_dataclass(base):
+            keys.update(f.name for f in fields(base))
+        try:
+            sig = inspect.signature(base.__init__)
+            for name, param in sig.parameters.items():
+                if name != "self" and param.kind not in (
+                    inspect.Parameter.VAR_POSITIONAL,
+                    inspect.Parameter.VAR_KEYWORD,
+                ):
+                    keys.add(name)
+        except (TypeError, ValueError):
+            pass
+    return keys
+
+
+def build_sft_kwargs(
+    *,
+    sft_config_cls: type,
+    sft_trainer_cls: type,
+    output_dir: Path,
+    max_seq_length: int,
+    batch_size: int,
+    grad_accum: int,
+    epochs: int,
+    lr: float,
+    save_steps: int,
+    use_bf16: bool,
+    tokenizer,
+) -> tuple[dict, dict]:
+    """Build version-compatible kwargs for TRL `SFTConfig` and `SFTTrainer` across trl 0.12-1.x / transformers 4-5.x."""
+    cfg_keys = _accepted_kwargs(sft_config_cls)
+    trn_keys = _accepted_kwargs(sft_trainer_cls)
+    text_tok = getattr(tokenizer, "tokenizer", tokenizer)
+
+    cfg_kwargs: dict = {
+        "output_dir": str(output_dir),
+        "per_device_train_batch_size": batch_size,
+        "per_device_eval_batch_size": batch_size,
+        "gradient_accumulation_steps": grad_accum,
+        "learning_rate": lr,
+        "lr_scheduler_type": "cosine",
+        "num_train_epochs": epochs,
+        "bf16": use_bf16,
+        "fp16": not use_bf16,
+        "logging_steps": 10,
+        "eval_steps": save_steps,
+        "save_strategy": "steps",
+        "save_steps": save_steps,
+        "save_total_limit": 3,
+        "load_best_model_at_end": True,
+        "metric_for_best_model": "eval_loss",
+        "report_to": "none",
+        "seed": 42,
+    }
+    trn_kwargs: dict = {}
+
+    if "warmup_ratio" in cfg_keys:
+        cfg_kwargs["warmup_ratio"] = 0.03
+    elif "warmup_steps" in cfg_keys:
+        cfg_kwargs["warmup_steps"] = 0.03
+
+    if "eval_strategy" in cfg_keys:
+        cfg_kwargs["eval_strategy"] = "steps"
+    elif "evaluation_strategy" in cfg_keys:
+        cfg_kwargs["evaluation_strategy"] = "steps"
+
+    if "max_length" in cfg_keys:
+        cfg_kwargs["max_length"] = max_seq_length
+    elif "max_seq_length" in cfg_keys:
+        cfg_kwargs["max_seq_length"] = max_seq_length
+    elif "max_seq_length" in trn_keys:
+        trn_kwargs["max_seq_length"] = max_seq_length
+
+    if "dataset_text_field" in cfg_keys:
+        cfg_kwargs["dataset_text_field"] = "text"
+    elif "dataset_text_field" in trn_keys:
+        trn_kwargs["dataset_text_field"] = "text"
+
+    if "packing" in cfg_keys:
+        cfg_kwargs["packing"] = False
+    elif "packing" in trn_keys:
+        trn_kwargs["packing"] = False
+
+    if "processing_class" in trn_keys:
+        trn_kwargs["processing_class"] = text_tok
+    elif "tokenizer" in trn_keys:
+        trn_kwargs["tokenizer"] = text_tok
+
+    return cfg_kwargs, trn_kwargs
 
 
 def train(
@@ -24,10 +123,11 @@ def train(
     save_steps: int = 200,
     push_hf_repo: str | None = None,
 ) -> None:
+    # Unsloth must be imported before trl/transformers/peft so all kernel patches apply.
+    from unsloth import FastLanguageModel, is_bf16_supported  # noqa: I001
+    from unsloth.chat_templates import train_on_responses_only
     from datasets import load_dataset
     from trl import SFTConfig, SFTTrainer
-    from unsloth import FastLanguageModel, is_bf16_supported
-    from unsloth.chat_templates import train_on_responses_only
 
     output_dir.mkdir(parents=True, exist_ok=True)
     model, tokenizer = FastLanguageModel.from_pretrained(
@@ -67,32 +167,21 @@ def train(
     ds = ds.map(_format, batched=True, remove_columns=ds["train"].column_names)
 
     use_bf16 = is_bf16_supported()
-    args = SFTConfig(
-        output_dir=str(output_dir),
-        dataset_text_field="text",
+    cfg_kwargs, trn_kwargs = build_sft_kwargs(
+        sft_config_cls=SFTConfig,
+        sft_trainer_cls=SFTTrainer,
+        output_dir=output_dir,
         max_seq_length=max_seq_length,
-        per_device_train_batch_size=batch_size,
-        per_device_eval_batch_size=batch_size,
-        gradient_accumulation_steps=grad_accum,
-        learning_rate=lr,
-        lr_scheduler_type="cosine",
-        warmup_ratio=0.03,
-        num_train_epochs=epochs,
-        bf16=use_bf16,
-        fp16=not use_bf16,
-        logging_steps=10,
-        eval_strategy="steps",
-        eval_steps=save_steps,
-        save_strategy="steps",
+        batch_size=batch_size,
+        grad_accum=grad_accum,
+        epochs=epochs,
+        lr=lr,
         save_steps=save_steps,
-        save_total_limit=3,
-        load_best_model_at_end=True,
-        metric_for_best_model="eval_loss",
-        report_to="none",
-        seed=42,
+        use_bf16=use_bf16,
+        tokenizer=tokenizer,
     )
-
-    trainer = SFTTrainer(model=model, tokenizer=tokenizer, train_dataset=ds["train"], eval_dataset=ds["validation"], args=args)
+    args = SFTConfig(**cfg_kwargs)
+    trainer = SFTTrainer(model=model, train_dataset=ds["train"], eval_dataset=ds["validation"], args=args, **trn_kwargs)
     trainer = train_on_responses_only(
         trainer,
         instruction_part="<|im_start|>user\n",

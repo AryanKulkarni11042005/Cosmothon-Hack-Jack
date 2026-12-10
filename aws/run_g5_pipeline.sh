@@ -36,10 +36,18 @@ if [ ! -f "astro-data/data/v1/data/corpus_clean.jsonl" ]; then
     uv run --no-sync python -m quasar.sync_hf pull --kind data_v1 --repo "${HF_REPO}"
 fi
 
-echo "=== 2. Build ~140k-chunk float16 FAISS RAG index on GPU ==="
-uv run --no-sync python -m quasar.rag.build_index --max-chunks 140000 --batch-size 256
-uv run --no-sync python -m quasar.rag.eval_recall --k 5 | tee data/rag/recall_at_5.json
-uv run --no-sync python -m quasar.sync_hf push --kind rag --repo "${HF_REPO}"
+if [ "${REBUILD_RAG:-0}" != "1" ] && [ ! -f "data/rag/index.faiss" ]; then
+  uv run --no-sync python -m quasar.sync_hf pull --kind rag --repo "${HF_REPO}" || true
+fi
+
+if [ "${REBUILD_RAG:-0}" = "1" ] || [ ! -f "data/rag/index.faiss" ] || [ ! -f "data/rag/chunks.jsonl" ]; then
+  echo "=== 2. Build ~140k-chunk float16 FAISS RAG index on GPU ==="
+  uv run --no-sync python -m quasar.rag.build_index --max-chunks 140000 --batch-size 256
+  uv run --no-sync python -m quasar.rag.eval_recall --k 5 | tee data/rag/recall_at_5.json
+  uv run --no-sync python -m quasar.sync_hf push --kind rag --repo "${HF_REPO}"
+else
+  echo "=== 2. Reusing existing RAG index in data/rag (set REBUILD_RAG=1 to rebuild) ==="
+fi
 
 if [ -n "${SFT_HF_REPO}" ]; then
   echo "=== 3. Pull pre-built sft_v1 (${SFT_HF_REPO}/${SFT_HF_SUBPATH}) ==="
@@ -76,6 +84,7 @@ fi
 
 echo "=== 4. Fine-tune Qwen/Qwen3.5-2B (bf16 LoRA) & export GGUF (Q8_0, Q4_K_M) ==="
 uv run --no-sync python -m quasar.train.train_sft --sft-dir data/sft/sft_v1 --output-dir data/models/quasar-2b-lora --batch-size 4 --grad-accum 4
+uv run --no-sync python -m quasar.sync_hf push --kind lora --repo "${HF_REPO}"
 uv run --no-sync python -m quasar.export.to_gguf --adapter-dir data/models/quasar-2b-lora/final_adapter --out-dir data/models/gguf
 uv run --no-sync python -m quasar.sync_hf push --kind model --repo "${HF_REPO}"
 

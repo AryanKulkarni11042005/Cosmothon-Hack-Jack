@@ -16,6 +16,7 @@ from .config import DATA_V1_DIR, EVAL_V1_DIR, MODELS_DIR, RAG_DIR, REPO_ROOT, SF
 KIND_DIRS = {
     "rag": RAG_DIR,
     "sft": SFT_DIR / "sft_v1",
+    "lora": MODELS_DIR / "quasar-2b-lora",
     "model": MODELS_DIR,
     "data_v1": DATA_V1_DIR.parent,
     "data_aws": DATA_V1_DIR.parent,
