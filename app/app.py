@@ -6,6 +6,8 @@
 Prompt format is the one the model was trained on (CONTRACTS.md v1.1): the same system message builder and the same
 frozen tools_v1 definitions (checksum-checked) as training. Tool calls are executed locally (app/tools.py) and fed
 back until the model gives a final answer. The side panel shows every tool call, its JSON result and the speed.
+RAG (app/rag.py, index from app/build_index.py): top-3 passages in the system message's # Context block when the best
+score passes RAG_THRESHOLD; tool-vs-context routing is explained in app/README.md.
 """
 from __future__ import annotations
 
@@ -25,11 +27,60 @@ sys.path.insert(0, str(REPO / "training"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sft_checks import load_tools_v1, system_message  # noqa: E402  (same builder as training)
 import tools  # noqa: E402
+from rag import DATA as RAG_DATA, Retriever  # noqa: E402
 
 TOOLS = load_tools_v1(str(REPO / "contracts" / "tools_v1.json"))
 SERVER = os.environ.get("QUASAR_SERVER", "http://127.0.0.1:8080/v1")
 client = OpenAI(base_url=SERVER, api_key="not-needed")
 MAX_TOOL_ROUNDS = 4
+
+# RAG (CONTRACTS.md §3): k = 3 passages, only when the best match is at least this cosine similarity
+RAG_K = 3
+# 0.70 chosen on 16 in-domain vs 12 off-topic probe queries (bge-small, full index): in-domain top-1 0.68-0.89,
+# off-topic 0.60-0.65 (except "hi" 0.75, matching "H I region")
+RAG_THRESHOLD = float(os.environ.get("QUASAR_RAG_THRESHOLD", "0.70"))
+SOURCES_SEP = "\n\n---\n**Sources**"   # appended to shown answers; stripped before history goes back to the model
+RETRIEVER: Retriever | None = None
+RAG_STATUS = "not loaded"
+
+
+def load_retriever() -> None:
+    global RETRIEVER, RAG_STATUS
+    if not (RAG_DATA / "index.faiss").exists():
+        RAG_STATUS = f"off: {RAG_DATA / 'index.faiss'} missing (run python app/build_index.py)"
+        print(f"RAG {RAG_STATUS}")
+        return
+    RETRIEVER = Retriever()
+    RAG_STATUS = f"on: {RETRIEVER.index.ntotal} chunks, threshold {RAG_THRESHOLD}"
+    print(f"RAG {RAG_STATUS}")
+
+
+def retrieve(user_msg: str, history: list) -> tuple[list[tuple[str, str, str]], list[str], str]:
+    """Top-k passages for this message (plus the previous user message, for follow-ups).
+    Returns (passages for system_message, trace lines, query used)."""
+    if RETRIEVER is None:
+        return [], [f"**RAG:** {RAG_STATUS}"], user_msg
+    prev = next((m["content"] for m in reversed(history) if m["role"] == "user" and isinstance(m.get("content"), str)),
+                None)
+    query = f"{prev}\n{user_msg}" if prev else user_msg
+    hits, dt = RETRIEVER.search(query, RAG_K)
+    used = bool(hits) and hits[0][0] >= RAG_THRESHOLD
+    lines = [f"**RAG** ({dt * 1000:.0f} ms, threshold {RAG_THRESHOLD}): "
+             + ("passages sent" if used else "below threshold, no passages sent")]
+    lines += [f"{'[' + str(i) + ']' if used else '·'} {s:.3f} ({c['source']}: {c['title']}) `{c['id']}`"
+              for i, (s, c) in enumerate(hits, 1)]
+    passages = [(c["source"], c["title"], c["text"]) for _, c in hits] if used else []
+    return passages, ["  \n".join(lines)], query
+
+
+def sources_block(answer: str, passages: list[tuple[str, str, str]]) -> str:
+    if not passages:
+        return ""
+    cited = {int(n) for n in re.findall(r"\[(\d+)\]", answer)}
+    rows = [f"{'**' if i in cited else ''}[{i}] {src}: {title}{'**' if i in cited else ''}"
+            for i, (src, title, _) in enumerate(passages, 1)]
+    note = "" if cited else " _(context sent, none cited)_"
+    return SOURCES_SEP + note + "\n" + "\n".join(f"- {r}" for r in rows)
 
 # Fallback parser for Qwen3.5's native XML tool calls, in case the server returns them as plain text
 TC_RE = re.compile(r"<tool_call>\s*<function=([\w_]+)>(.*?)</function>\s*</tool_call>", re.S)
@@ -62,15 +113,34 @@ def respond(user_msg, history, city, lat, lon, use_location):
     location = None
     if use_location and lat is not None and lon is not None:
         location = (city.strip() or "My location", round(float(lat), 2), round(float(lon), 2))
-    msgs = [system_message(now, location)]
-    for m in history:   # previous turns: plain user/assistant text only
+    passages, rag_trace, _query = retrieve(user_msg, history)
+    retrieved = passages   # kept for the catalog-miss fallback below
+    turns = []
+    for m in history:   # previous turns: plain user/assistant text only (without the sources list we appended)
         if m["role"] in ("user", "assistant") and isinstance(m.get("content"), str):
-            msgs.append({"role": m["role"], "content": m["content"]})
-    msgs.append({"role": "user", "content": user_msg})
+            turns.append({"role": m["role"], "content": m["content"].split(SOURCES_SEP)[0]})
+    turns.append({"role": "user", "content": user_msg})
+
+    if passages:
+        # In sft_v1, tool-call examples never have a # Context block and context examples never call a tool, so with
+        # passages attached the model answers from them (or says it isn't sure) instead of calling sky_now etc.
+        # Probe one token without context: if the model starts a tool call, go the tool route without passages.
+        try:
+            probe = client.chat.completions.create(model="quasar", messages=[system_message(now, location)] + turns,
+                                                   tools=TOOLS, temperature=0.2, max_tokens=1)
+            first = probe.choices[0].message.content or ""
+            if probe.choices[0].message.tool_calls or first.lstrip().startswith("<tool_call>"):
+                passages = []
+                rag_trace.append("**RAG:** model starts a tool call without context → passages dropped "
+                                 "(tool examples in training have no context)")
+        except Exception as e:  # server down: the main call below reports it in the chat
+            rag_trace.append(f"**RAG probe failed:** {type(e).__name__}: {e}")
+    msgs = [system_message(now, location, passages or None)] + turns
 
     history = history + [{"role": "user", "content": user_msg}]
     trace = [f"**Time sent to model:** `{now}`  \n**Location line:** "
              + (f"`{location[0]}, {location[1]}, {location[2]}`" if location else "_none (model should ask)_")]
+    trace += rag_trace
     yield history, "\n\n".join(trace)
 
     answer, t_start, n_out = "", time.time(), 0
@@ -98,11 +168,20 @@ def respond(user_msg, history, city, lat, lon, use_location):
                      "tool_calls": [{"id": c["id"], "type": "function",
                                      "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}}
                                     for c in calls]})
+        outs = []
         for c in calls:
             out = tools.run_tool(c["name"], c["arguments"])
+            outs.append(out)
             msgs.append({"role": "tool", "tool_call_id": c["id"], "name": c["name"],
                          "content": json.dumps(out, separators=(",", ":"))})
             trace.append(f"🔧 **{c['name']}**(`{json.dumps(c['arguments'])}`)\n```json\n{json.dumps(out, indent=1)[:2500]}\n```")
+        if retrieved and not passages and all(c["name"] == "catalog" for c in calls) \
+                and all(o.get("found") is False for o in outs):
+            # catalog has only deep-sky objects and named stars; the model also tries it for planets/exoplanets.
+            # Nothing found -> answer the question from the retrieved passages instead (a grounded_qa-style turn).
+            passages = retrieved
+            msgs = [system_message(now, location, passages)] + turns
+            trace.append("**RAG:** catalog found nothing → retrying with the retrieved passages")
         yield history + [{"role": "assistant", "content": f"_using {', '.join(c['name'] for c in calls)}…_"}], \
             "\n\n".join(trace)
     else:
@@ -110,7 +189,7 @@ def respond(user_msg, history, city, lat, lon, use_location):
 
     total = time.time() - t_start
     trace.append(f"**Total:** {total:.1f}s, {n_out} output tokens")
-    yield history + [{"role": "assistant", "content": answer}], "\n\n".join(trace)
+    yield history + [{"role": "assistant", "content": answer + sources_block(answer, passages)}], "\n\n".join(trace)
 
 
 EXAMPLES = ["What is a nebula?", "Which planets can I see tonight at 9 pm?",
@@ -148,4 +227,5 @@ with gr.Blocks(title="Quasar: offline astronomy assistant") as demo:
 
 if __name__ == "__main__":
     tools.ensure_data()
-    demo.queue().launch()
+    load_retriever()
+    demo.queue().launch(share=True)

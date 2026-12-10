@@ -21,7 +21,19 @@ hf auth login                              # paste your HF token (the model and 
 hf download AryanKulkarni1104/quasar-mini-0.8b --include "v1/gguf/*Q4_K_M*" --local-dir models
 ```
 
-## 3. Run (two terminals)
+## 3. Build the RAG index (once, ~5-10 min on an M-series Mac)
+
+```bash
+hf download AryanKulkarni1104/quasar-astro-data v1/data/corpus_clean.jsonl --repo-type dataset --local-dir /tmp/qad
+mkdir -p astro-data/data/processed && mv /tmp/qad/v1/data/corpus_clean.jsonl astro-data/data/processed/
+python app/build_index.py      # -> app/data/index.faiss + chunks.jsonl + index_meta.json
+```
+Never download the `-eval` repo. Docs: Wikipedia + NASA (beginner/intermediate) + ORBIT (beginner), chunked to
+~1,900 characters on sentence boundaries with ~200 characters overlap (same size and text normalisation as the
+training passages), embedded with `BAAI/bge-small-en-v1.5` (normalised) into a FAISS `IndexFlatIP`. Without the index
+the app still runs, with RAG off (the trace panel says so).
+
+## 4. Run (two terminals)
 
 Terminal 1, the model:
 ```bash
@@ -35,7 +47,7 @@ Terminal 2, the UI:
 source .venv-app/bin/activate
 python app/app.py
 ```
-Open http://127.0.0.1:7860. The first sky question downloads the JPL ephemeris (`de421.bsp`, ~17 MB) into `app/data/`.
+Open http://127.0.0.1:7860 (it also prints a temporary public gradio.live link: `share=True`). The first sky question downloads the JPL ephemeris (`de421.bsp`, ~17 MB) into `app/data/`.
 
 ## Things to try
 - "What is a nebula?" → plain answer, no tool
@@ -45,7 +57,15 @@ Open http://127.0.0.1:7860. The first sky question downloads the JPL ephemeris (
 - "Tell me about M42." → `catalog`
 
 ## Notes
-- **No RAG yet**: the model was trained to cite `[n]` passages, but this demo doesn't send any, so fact answers come from
-  the model alone. Adding the FAISS index over the corpus is the next step.
+- **RAG**: each message (plus the previous user message, for follow-ups) retrieves the top 3 chunks. They go into the
+  system message as the `# Context` block (`CONTRACTS.md` §3) only when the best cosine score is at least the
+  threshold (`QUASAR_RAG_THRESHOLD`, default in `app.py`). The trace panel shows titles, scores and retrieval time;
+  the answer lists the `[n]` sources (cited ones in bold).
+- **Tool vs context routing**: in `sft_v1`, tool-call examples never have a `# Context` block and context examples never
+  call a tool, so with passages attached the model answers "I'm not sure" to sky questions instead of calling
+  `sky_now`. When passages pass the threshold, the app first asks the model for **one token without context**: if it
+  starts a `<tool_call>`, the turn runs without passages (as in training); otherwise it runs with them. If every tool
+  call in a round is a `catalog` lookup that finds nothing (the model also tries it for planets/exoplanets), the app
+  retries once with the passages.
 - Speed (tok/s) is shown per model call in the side panel: useful numbers for the size/speed slide.
 - Use another model or port with `QUASAR_SERVER=http://127.0.0.1:8081/v1 python app/app.py`.
