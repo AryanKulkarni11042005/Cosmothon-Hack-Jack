@@ -11,6 +11,7 @@ from quasar.eval.metrics import (
     score_tool_call,
     verify_claims_against_evidence,
 )
+from quasar.eval.run_eval import SYSTEM_BASE, _extract_tool_calls
 from quasar.eval.skybench import build_skybench
 from quasar.sft.decontaminate import Decontaminator, _h, normalize
 from quasar.sft.quality import build_sft_v1
@@ -115,3 +116,18 @@ def test_eval_metrics_and_skybench():
     sb = build_skybench()
     assert len(sb) == 18
     assert all(item["ground_truth"] and item["required_tokens"] for item in sb)
+
+
+def test_run_eval_extracts_openai_and_xml_tool_calls():
+    assert "[1]" in SYSTEM_BASE
+    oai = {
+        "content": None,
+        "tool_calls": [
+            {"id": "call_9", "function": {"name": "catalog", "arguments": '{"name": "M42"}'}}
+        ],
+    }
+    calls = _extract_tool_calls(oai)
+    assert calls == [{"id": "call_9", "name": "catalog", "arguments": {"name": "M42"}}]
+
+    xml_msg = {"content": format_xml_tool_call("catalog", {"name": "M31"})}
+    assert _extract_tool_calls(xml_msg) == [{"name": "catalog", "arguments": {"name": "M31"}}]

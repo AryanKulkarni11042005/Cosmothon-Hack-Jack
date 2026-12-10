@@ -1,17 +1,17 @@
 # Running Quasar Training & Demo (`uv`)
 
-## 1. AWS SageMaker Training Job (`ml.g5.xlarge` + CloudWatch Logs)
+## 1. AWS SageMaker Training Job (`ml.g5.xlarge` / `ml.g5.2xlarge` + CloudWatch Logs)
 
-Run everything directly from this Windows terminal using `boto3` + SageMaker (`ap-south-1`, `100 GB` EBS, `Qwen/Qwen3.5-9B` SFT generation → `Qwen/Qwen3.5-2B` `bf16` LoRA → GGUF `Q8_0`/`Q4_K_M`):
+Run everything directly from this Windows terminal using `boto3` + SageMaker (`ap-south-1`, `100 GB` EBS): pulls `AryanKulkarni1104/quasar-sft` (`v1/`) by default (pass `--sft-hf-repo ""` to regenerate with `Qwen/Qwen3.5-9B`), builds the GPU FAISS RAG index, fine-tunes `Qwen/Qwen3.5-2B` (`bf16` LoRA), exports GGUF `Q8_0`/`Q4_K_M`, and pushes artifacts to `TearCake/quasar-artifacts`:
 
 1. **Dry-run (verifies payload & code tarball without starting a job):**
    ```powershell
    uv run python -m aws.sagemaker_launch --dry-run
    ```
 
-2. **Launch job and tail CloudWatch Logs live** (add `--spot` for lower cost):
+2. **Launch job and tail CloudWatch Logs live** (add `--spot` for lower cost or `--instance-type ml.g5.2xlarge`):
    ```powershell
-   uv run python -m aws.sagemaker_launch --follow
+   uv run python -m aws.sagemaker_launch --instance-type ml.g5.2xlarge --follow
    ```
 
 3. **Check status / tail CloudWatch Logs for an existing job anytime:**

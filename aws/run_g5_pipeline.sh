@@ -20,6 +20,8 @@ unset PYTHONPATH PYTHONHOME
 export UV_LINK_MODE=copy
 
 HF_REPO="${HF_REPO:-TearCake/quasar-artifacts}"
+SFT_HF_REPO="${SFT_HF_REPO:-AryanKulkarni1104/quasar-sft}"
+SFT_HF_SUBPATH="${SFT_HF_SUBPATH:-v1}"
 TEACHER_MODEL="${TEACHER_MODEL:-Qwen/Qwen3.5-9B}"
 SFT_TOTAL="${SFT_TOTAL:-6000}"
 
@@ -39,33 +41,38 @@ uv run --no-sync python -m quasar.rag.build_index --max-chunks 140000 --batch-si
 uv run --no-sync python -m quasar.rag.eval_recall --k 5 | tee data/rag/recall_at_5.json
 uv run --no-sync python -m quasar.sync_hf push --kind rag --repo "${HF_REPO}"
 
-echo "=== 3. Start vLLM teacher (${TEACHER_MODEL}) & generate ${SFT_TOTAL} SFT rows ==="
-uv run --no-sync vllm serve "${TEACHER_MODEL}" --dtype bfloat16 --port 8000 --max-model-len 4096 --gpu-memory-utilization 0.90 &
-VLLM_PID=$!
-trap 'kill ${VLLM_PID} 2>/dev/null || true' EXIT
+if [ -n "${SFT_HF_REPO}" ]; then
+  echo "=== 3. Pull pre-built sft_v1 (${SFT_HF_REPO}/${SFT_HF_SUBPATH}) ==="
+  uv run --no-sync python -m quasar.sync_hf pull --kind sft --repo "${SFT_HF_REPO}" --subpath "${SFT_HF_SUBPATH}"
+else
+  echo "=== 3. Start vLLM teacher (${TEACHER_MODEL}) & generate ${SFT_TOTAL} SFT rows ==="
+  uv run --no-sync vllm serve "${TEACHER_MODEL}" --dtype bfloat16 --port 8000 --max-model-len 4096 --gpu-memory-utilization 0.90 &
+  VLLM_PID=$!
+  trap 'kill ${VLLM_PID} 2>/dev/null || true' EXIT
 
-READY=0
-for _ in $(seq 1 180); do
-  if ! kill -0 "${VLLM_PID}" 2>/dev/null; then
-    echo "ERROR: vLLM server exited unexpectedly." >&2
+  READY=0
+  for _ in $(seq 1 180); do
+    if ! kill -0 "${VLLM_PID}" 2>/dev/null; then
+      echo "ERROR: vLLM server exited unexpectedly." >&2
+      exit 1
+    fi
+    if curl -sf http://127.0.0.1:8000/v1/models >/dev/null; then
+      READY=1
+      break
+    fi
+    sleep 5
+  done
+  if [ "${READY}" -ne 1 ]; then
+    echo "ERROR: vLLM server did not become ready within 15 minutes." >&2
     exit 1
   fi
-  if curl -sf http://127.0.0.1:8000/v1/models >/dev/null; then
-    READY=1
-    break
-  fi
-  sleep 5
-done
-if [ "${READY}" -ne 1 ]; then
-  echo "ERROR: vLLM server did not become ready within 15 minutes." >&2
-  exit 1
+
+  uv run --no-sync python -m quasar.sft.generate --teacher-url http://127.0.0.1:8000/v1 --teacher-model "${TEACHER_MODEL}" --total "${SFT_TOTAL}" --workers 16
+  uv run --no-sync python -m quasar.sft.quality --raw data/sft/sft_raw.jsonl --out-dir data/sft/sft_v1
+  uv run --no-sync python -m quasar.sync_hf push --kind sft --repo "${HF_REPO}"
+
+  kill "${VLLM_PID}" && wait "${VLLM_PID}" 2>/dev/null || true
 fi
-
-uv run --no-sync python -m quasar.sft.generate --teacher-url http://127.0.0.1:8000/v1 --teacher-model "${TEACHER_MODEL}" --total "${SFT_TOTAL}" --workers 16
-uv run --no-sync python -m quasar.sft.quality --raw data/sft/sft_raw.jsonl --out-dir data/sft/sft_v1
-uv run --no-sync python -m quasar.sync_hf push --kind sft --repo "${HF_REPO}"
-
-kill "${VLLM_PID}" && wait "${VLLM_PID}" 2>/dev/null || true
 
 echo "=== 4. Fine-tune Qwen/Qwen3.5-2B (bf16 LoRA) & export GGUF (Q8_0, Q4_K_M) ==="
 uv run --no-sync python -m quasar.train.train_sft --sft-dir data/sft/sft_v1 --output-dir data/models/quasar-2b-lora --batch-size 4 --grad-accum 4

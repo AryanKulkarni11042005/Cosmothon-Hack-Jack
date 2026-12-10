@@ -119,7 +119,14 @@ def push_kind(kind: str, repo_id: str, *, local_dir: Path | None = None, repo_ty
     return f"datasets/{repo_id}/{subpath}" if repo_type == "dataset" else f"{repo_id}/{subpath}"
 
 
-def pull_kind(kind: str, repo_id: str, *, local_dir: Path | None = None, repo_type: str = "dataset") -> Path:
+def pull_kind(
+    kind: str,
+    repo_id: str,
+    *,
+    local_dir: Path | None = None,
+    repo_type: str = "dataset",
+    subpath: str | None = None,
+) -> Path:
     dst = Path(local_dir or KIND_DIRS[kind])
     dst.mkdir(parents=True, exist_ok=True)
     tok = resolve_token()
@@ -136,12 +143,25 @@ def pull_kind(kind: str, repo_id: str, *, local_dir: Path | None = None, repo_ty
         )
         return unpack_data_aws_bundle(cache_parent / "v1_aws", dst)
 
-    subpath = dst.name
+    remote_subpath = (subpath or dst.name).strip("/")
+    if remote_subpath != dst.name:
+        stage_root = REPO_ROOT / "data" / ".cache" / f"hf_{kind}_{remote_subpath.replace('/', '_')}"
+        stage_root.mkdir(parents=True, exist_ok=True)
+        snapshot_download(
+            repo_id=repo_id,
+            repo_type=repo_type,
+            token=tok,
+            allow_patterns=[f"{remote_subpath}/**"],
+            local_dir=str(stage_root),
+        )
+        shutil.copytree(stage_root / remote_subpath, dst, dirs_exist_ok=True)
+        return dst
+
     snapshot_download(
         repo_id=repo_id,
         repo_type=repo_type,
         token=tok,
-        allow_patterns=[f"{subpath}/**"],
+        allow_patterns=[f"{remote_subpath}/**"],
         local_dir=str(dst.parent),
     )
     return dst
@@ -151,8 +171,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("action", choices=["push", "pull"])
     ap.add_argument("--kind", choices=list(KIND_DIRS), required=True)
-    ap.add_argument("--repo", required=True, help="Private HF repo id, e.g. TearCake/quasar-artifacts")
+    ap.add_argument("--repo", required=True, help="HF repo id, e.g. TearCake/quasar-artifacts")
     ap.add_argument("--repo-type", choices=["dataset", "model"], default="dataset")
+    ap.add_argument("--subpath", default=None, help="Override remote folder name when pulling (e.g. 'v1')")
     ap.add_argument("--local-dir", type=Path, default=None)
     args = ap.parse_args()
 
@@ -160,7 +181,9 @@ def main():
         dest = push_kind(args.kind, args.repo, local_dir=args.local_dir, repo_type=args.repo_type)
         print(f"Uploaded {args.kind} -> {dest} (private)")
     else:
-        out = pull_kind(args.kind, args.repo, local_dir=args.local_dir, repo_type=args.repo_type)
+        out = pull_kind(
+            args.kind, args.repo, local_dir=args.local_dir, repo_type=args.repo_type, subpath=args.subpath
+        )
         print(f"Downloaded {args.kind} -> {out}")
 
 

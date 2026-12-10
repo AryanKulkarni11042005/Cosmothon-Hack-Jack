@@ -8,9 +8,15 @@ from pathlib import Path
 
 import httpx
 
+from ..backend.app import SYSTEM_PROMPT, format_context_passages
 from ..config import EVAL_OUT_DIR, EVAL_V1_DIR, LLM_BASE_URL, RAG_DIR
 from ..rag.retriever import Retriever
-from ..tools import execute_tool, parse_xml_tool_calls
+from ..tools import (
+    TOOL_SCHEMAS,
+    execute_tool,
+    format_xml_tool_call,
+    parse_xml_tool_calls,
+)
 from .metrics import (
     extract_bool,
     extract_choice_letters,
@@ -19,19 +25,46 @@ from .metrics import (
 )
 from .skybench import build_skybench
 
-SYSTEM_BASE = (
-    "You are Quasar, a helpful astronomy assistant. Be concise, accurate, and say when you are unsure."
-)
+SYSTEM_BASE = SYSTEM_PROMPT
 
 
-def _chat(client: httpx.Client, base_url: str, model: str, messages: list[dict], max_tokens: int = 350) -> str:
+def _chat(
+    client: httpx.Client,
+    base_url: str,
+    model: str,
+    messages: list[dict],
+    max_tokens: int = 350,
+    *,
+    use_tools: bool = False,
+) -> dict:
+    payload: dict = {"model": model, "messages": messages, "temperature": 0.0, "max_tokens": max_tokens}
+    if use_tools:
+        payload["tools"] = TOOL_SCHEMAS
+        payload["tool_choice"] = "auto"
     resp = client.post(
         f"{base_url.rstrip('/')}/chat/completions",
-        json={"model": model, "messages": messages, "temperature": 0.0, "max_tokens": max_tokens},
+        json=payload,
         timeout=120.0,
     )
     resp.raise_for_status()
-    return resp.json()["choices"][0]["message"]["content"].strip()
+    return resp.json()["choices"][0]["message"]
+
+
+def _extract_tool_calls(msg: dict) -> list[dict]:
+    """Parse tool invocations from OpenAI JSON `tool_calls` or Qwen `<tool_call>` XML."""
+    calls: list[dict] = []
+    for idx, tc in enumerate(msg.get("tool_calls") or []):
+        fn = tc.get("function") or {}
+        args = fn.get("arguments") or {}
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except json.JSONDecodeError:
+                args = {}
+        calls.append({"id": tc.get("id") or f"call_{idx}", "name": fn.get("name"), "arguments": args})
+    if not calls:
+        calls = parse_xml_tool_calls(msg.get("content") or "")
+    return calls
 
 
 def _load_astroqa(eval_dir: Path, limit: int | None = None) -> list[dict]:
@@ -80,11 +113,20 @@ def run_evaluation(
         else:
             prompt = f"True or False: {q_text}\nReply with True or False first."
 
+        sys_prompt = SYSTEM_BASE
         if retriever:
-            ctx = "\n".join(c["text"] for c in retriever.retrieve(q_text, k=3))
-            prompt = f"Reference:\n{ctx}\n\n{prompt}"
+            sys_prompt += format_context_passages(retriever.retrieve(q_text, k=3))
 
-        ans = _chat(client, base_url, model, [{"role": "system", "content": SYSTEM_BASE}, {"role": "user", "content": prompt}], max_tokens=128)
+        ans = (
+            _chat(
+                client,
+                base_url,
+                model,
+                [{"role": "system", "content": sys_prompt}, {"role": "user", "content": prompt}],
+                max_tokens=128,
+            ).get("content")
+            or ""
+        ).strip()
         if qt in ("single_choice_4", "single_choice_5"):
             pred = extract_choice_letters(ans, set(r["options"]))
             ok = pred == str(r["answer"]).strip().upper()
@@ -116,28 +158,53 @@ def run_evaluation(
     halluc_rates: list[float] = []
 
     for item in sky_items:
+        sys_prompt = SYSTEM_BASE
         evidence: list[str] = []
-        msgs = [{"role": "system", "content": SYSTEM_BASE}, {"role": "user", "content": item["question"]}]
         if retriever:
             chunks = retriever.retrieve(item["question"], k=3)
             evidence.extend(c["text"] for c in chunks)
-            msgs[-1]["content"] = "Reference:\n" + "\n".join(evidence) + "\n\nQuestion: " + item["question"]
+            sys_prompt += format_context_passages(chunks)
+        msgs: list[dict] = [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": item["question"]},
+        ]
 
-        first_reply = _chat(client, base_url, model, msgs, max_tokens=300)
+        first_msg = _chat(client, base_url, model, msgs, max_tokens=300, use_tools=use_tools)
+        first_reply = (first_msg.get("content") or "").strip()
         final_reply = first_reply
         if use_tools:
-            name_ok, args_ok = score_tool_call(first_reply, item["expected_tool"], item["expected_args"])
+            calls = _extract_tool_calls(first_msg)
+            scored_raw = (
+                format_xml_tool_call(calls[0]["name"], calls[0]["arguments"])
+                if calls and "<tool_call>" not in first_reply
+                else first_reply
+            )
+            name_ok, args_ok = score_tool_call(scored_raw, item["expected_tool"], item["expected_args"])
             tool_ok += int(name_ok and args_ok)
-            calls = parse_xml_tool_calls(first_reply)
             if calls:
                 t_res = execute_tool(calls[0]["name"], calls[0]["arguments"])
                 t_json = json.dumps(t_res, ensure_ascii=False)
                 evidence.append(t_json)
-                msgs.extend([
-                    {"role": "assistant", "content": first_reply},
-                    {"role": "tool", "name": calls[0]["name"], "content": t_json},
-                ])
-                final_reply = _chat(client, base_url, model, msgs, max_tokens=300)
+                if first_msg.get("tool_calls"):
+                    msgs.extend([
+                        {
+                            "role": "assistant",
+                            "content": first_reply or None,
+                            "tool_calls": first_msg["tool_calls"],
+                        },
+                        {
+                            "role": "tool",
+                            "tool_call_id": calls[0].get("id") or "call_0",
+                            "name": calls[0]["name"],
+                            "content": t_json,
+                        },
+                    ])
+                else:
+                    msgs.extend([
+                        {"role": "assistant", "content": first_reply},
+                        {"role": "tool", "name": calls[0]["name"], "content": t_json},
+                    ])
+                final_reply = (_chat(client, base_url, model, msgs, max_tokens=300).get("content") or "").strip()
 
         low = final_reply.lower()
         sky_hit = all(tok.lower() in low for tok in item["required_tokens"])

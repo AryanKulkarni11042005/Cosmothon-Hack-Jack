@@ -25,6 +25,8 @@ DEFAULT_BUCKET = "sagemaker-ap-south-1-319484641910"
 DEFAULT_ROLE = "arn:aws:iam::319484641910:role/service-role/AmazonSageMaker-ExecutionRole-20260903T200520"
 DEFAULT_IMAGE = "763104351884.dkr.ecr.ap-south-1.amazonaws.com/pytorch-training:2.9.0-gpu-py312-cu130-ubuntu22.04-sagemaker-v2.1"
 DEFAULT_HF_REPO = "TearCake/quasar-artifacts"
+DEFAULT_SFT_HF_REPO = "AryanKulkarni1104/quasar-sft"
+DEFAULT_SFT_HF_SUBPATH = "v1"
 
 CODE_INCLUDE = ("pyproject.toml", "CONTRACTS.md", "quasar", "aws")
 SKIP_DIR_PARTS = {"__pycache__", ".venv", ".git", "node_modules", ".pytest_cache"}
@@ -103,6 +105,8 @@ def build_training_job_config(
     data_s3_uri: str,
     hf_repo: str,
     hf_token: str,
+    sft_hf_repo: str = DEFAULT_SFT_HF_REPO,
+    sft_hf_subpath: str = DEFAULT_SFT_HF_SUBPATH,
     instance_type: str = "ml.g5.xlarge",
     volume_gb: int = 100,
     max_runtime_s: int = 14400,
@@ -149,6 +153,8 @@ def build_training_job_config(
         },
         "Environment": {
             "HF_REPO": hf_repo,
+            "SFT_HF_REPO": sft_hf_repo,
+            "SFT_HF_SUBPATH": sft_hf_subpath,
             **_encode_hf_token_env(hf_token),
             "TEACHER_MODEL": teacher_model,
             "SFT_TOTAL": str(sft_total),
@@ -180,6 +186,8 @@ def launch(args: argparse.Namespace) -> str:
         data_s3_uri=data_s3_uri,
         hf_repo=args.hf_repo,
         hf_token=hf_tok,
+        sft_hf_repo=args.sft_hf_repo,
+        sft_hf_subpath=args.sft_hf_subpath,
         instance_type=args.instance_type,
         volume_gb=args.volume_gb,
         max_runtime_s=args.max_runtime,
@@ -226,6 +234,8 @@ def main() -> None:
     ap.add_argument("--role", default=DEFAULT_ROLE)
     ap.add_argument("--image", default=DEFAULT_IMAGE)
     ap.add_argument("--hf-repo", default=DEFAULT_HF_REPO)
+    ap.add_argument("--sft-hf-repo", default=DEFAULT_SFT_HF_REPO, help="Pre-built SFT HF repo (empty string to generate)")
+    ap.add_argument("--sft-hf-subpath", default=DEFAULT_SFT_HF_SUBPATH)
     ap.add_argument("--instance-type", default="ml.g5.xlarge")
     ap.add_argument("--volume-gb", type=int, default=100)
     ap.add_argument("--max-runtime", type=int, default=14400)

@@ -6,16 +6,20 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from quasar.backend.app import create_app
+from quasar.backend.app import SYSTEM_PROMPT, create_app, format_context_passages
 
 
 class _MockLLM:
     model = "quasar-2b-mock"
 
+    def __init__(self):
+        self.seen_messages: list[list[dict]] = []
+
     async def is_reachable(self) -> bool:
         return True
 
     async def complete_with_tools(self, messages, *, use_tools=True, temperature=0.2, max_tokens=512):
+        self.seen_messages.append(messages)
         last_role = messages[-1]["role"]
         user_text = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
         if use_tools and last_role == "user" and "M42" in user_text:
@@ -23,6 +27,7 @@ class _MockLLM:
         return {"content": "M42 (NGC1976) is the Orion Nebula in Orion at magnitude 4.0.", "tool_calls": []}
 
     async def stream_chat(self, messages, *, temperature=0.3, max_tokens=700):
+        self.seen_messages.append(messages)
         for chunk in ["M42 ", "(NGC1976) ", "is in ", "Orion ", "at magnitude 4.0."]:
             yield chunk
 
@@ -68,3 +73,33 @@ def test_backend_sse_chat_with_tool_execution_and_claims(tmp_path: Path):
     done = json.loads(done_line[6:])
     assert len(done["tool_calls"]) == 1
     assert done["claims"] and done["claims"][0]["badge"] == "verified"
+
+
+def test_format_context_passages_matches_sft_prompt(tmp_path: Path):
+    ctx = format_context_passages([
+        {"source": "astroqa", "title": "Orion Nebula", "text": "M42 is visible to the naked eye."},
+        {"source": "bright_stars", "chunk_id": "bs-1", "text": "Rigel is blue-white."},
+    ])
+    assert "\n\n# Context\n[1] (astroqa: Orion Nebula) M42 is visible to the naked eye." in ctx
+    assert "[2] (bright_stars: bs-1) Rigel is blue-white." in ctx
+
+    llm = _MockLLM()
+    app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=llm)
+
+    class _FakeRetriever:
+        def retrieve(self, q, k=4):
+            return [{"source": "wikipedia", "title": "Mars", "text": "Mars appears red due to iron oxide."}]
+
+    app.state.retriever = _FakeRetriever()
+    client = TestClient(app)
+    with client.stream(
+        "POST",
+        "/api/chat",
+        json={"messages": [{"role": "user", "content": "Why is Mars red?"}], "use_rag": True, "use_tools": False},
+    ) as resp:
+        assert resp.status_code == 200
+        resp.read()
+
+    sys_msg = llm.seen_messages[0][0]["content"]
+    assert sys_msg.startswith(SYSTEM_PROMPT)
+    assert "# Context\n[1] (wikipedia: Mars) Mars appears red due to iron oxide." in sys_msg

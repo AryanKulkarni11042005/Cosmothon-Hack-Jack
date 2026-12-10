@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +25,21 @@ from .schemas import ChatRequest, HealthResponse, IdentifyRequest
 log = logging.getLogger("quasar.backend")
 
 SYSTEM_PROMPT = (
-    "You are Quasar, an offline astronomy assistant for beginners. Explain concepts clearly in plain language, "
-    "cite provided reference passages when answering factual questions, use the exact numbers returned by astronomy "
-    "tools, and honestly say when you are unsure if the context does not cover the question."
+    "You are Quasar, a friendly astronomy assistant for beginners. Explain things simply and accurately. "
+    "Use the context passages when they are relevant and cite them like [1]. "
+    "Use a tool for anything that must be calculated (sky positions, telescope maths, object lookups). "
+    "If you are not sure, say so."
 )
+
+
+def format_context_passages(sources: list[dict]) -> str:
+    if not sources:
+        return ""
+    lines = []
+    for idx, s in enumerate(sources, 1):
+        label = f"{s.get('source', 'corpus')}: {s.get('title') or s.get('chunk_id', idx)}"
+        lines.append(f"[{idx}] ({label}) {s['text']}")
+    return "\n\n# Context\n" + "\n\n".join(lines)
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -125,16 +137,15 @@ def create_app(*, rag_dir: Path = RAG_DIR, llm_client: LLMClient | None = None) 
         explanation = None
         if await app.state.llm.is_reachable():
             try:
-                ctx_text = "\n".join(s["text"] for s in sources[:2])
+                ctx_text = format_context_passages(sources[:2])
                 prompt = (
                     f"The user pointed their phone at alt {req.alt_deg:.1f}°, az {req.az_deg:.1f}° "
                     f"({ident['pointing']['direction']}). Best match:\n{json.dumps(best)}\n"
                     f"Catalog details:\n{json.dumps(cat_info)}\n"
-                    + (f"Reference:\n{ctx_text}\n" if ctx_text else "")
-                    + "\nGive a warm, beginner-friendly 2-3 sentence explanation of what this object is and what to notice."
+                    "\nGive a warm, beginner-friendly 2-3 sentence explanation of what this object is and what to notice."
                 )
                 res = await app.state.llm.complete_with_tools(
-                    [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
+                    [{"role": "system", "content": SYSTEM_PROMPT + ctx_text}, {"role": "user", "content": prompt}],
                     use_tools=False,
                     max_tokens=220,
                 )
@@ -170,22 +181,13 @@ def create_app(*, rag_dir: Path = RAG_DIR, llm_client: LLMClient | None = None) 
                     evidence_texts.extend(s["text"] for s in sources)
                     yield _sse("sources", {"sources": sources})
 
-                loc_note = (
-                    f"\nObserver location: lat={req.location.lat}, lon={req.location.lon}."
-                    if req.location is not None
-                    else ""
-                )
-                ctx_block = (
-                    "\n\nRetrieved reference passages:\n"
-                    + "\n---\n".join(
-                        f"[{s.get('title') or s['source']} | {s.get('url') or s['chunk_id']}]\n{s['text']}"
-                        for s in sources
-                    )
-                    if sources
-                    else ""
-                )
+                now_str = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                meta_lines = [f"\nCurrent local time: {now_str}"]
+                if req.location is not None:
+                    meta_lines.append(f"User location: {req.location.lat}, {req.location.lon}")
+                ctx_block = format_context_passages(sources)
                 llm_messages: list[dict[str, Any]] = [
-                    {"role": "system", "content": SYSTEM_PROMPT + loc_note + ctx_block},
+                    {"role": "system", "content": SYSTEM_PROMPT + "\n" + "\n".join(meta_lines) + ctx_block},
                     *[{"role": m.role, "content": m.content} for m in req.messages if m.role != "system"],
                 ]
 

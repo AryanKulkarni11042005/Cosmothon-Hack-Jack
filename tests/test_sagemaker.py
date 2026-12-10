@@ -57,6 +57,21 @@ def test_build_training_job_config_spot_and_hyperparams():
     assert cfg["EnableManagedSpotTraining"] is True
     assert cfg["StoppingCondition"]["MaxWaitTimeInSeconds"] > cfg["StoppingCondition"]["MaxRuntimeInSeconds"]
     assert cfg["HyperParameters"]["sagemaker_program"] == '"sm_entry.py"'
+    assert cfg["Environment"]["SFT_HF_REPO"] == "AryanKulkarni1104/quasar-sft"
+    assert cfg["Environment"]["SFT_HF_SUBPATH"] == "v1"
+
+    regen_cfg = build_training_job_config(
+        job_name="quasar-regen",
+        role_arn="arn:aws:iam::123:role/sm",
+        image_uri="123.dkr.ecr.ap-south-1.amazonaws.com/pytorch:latest",
+        bucket="my-bucket",
+        source_s3_uri="s3://my-bucket/source.tar.gz",
+        data_s3_uri="s3://my-bucket/data",
+        hf_repo="TearCake/quasar-artifacts",
+        hf_token="hf_secret",
+        sft_hf_repo="",
+    )
+    assert regen_cfg["Environment"]["SFT_HF_REPO"] == ""
 
 
 def test_fetch_new_log_events_orders_and_tracks_tokens():

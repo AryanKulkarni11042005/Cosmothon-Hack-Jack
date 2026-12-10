@@ -52,3 +52,24 @@ def test_data_aws_bundle_round_trip(tmp_path: Path):
     assert (v1_dst / "data" / "corpus_clean.jsonl").read_text(encoding="utf-8") == '{"id":"1","text":"mars"}\n'
     assert (v1_dst / "data" / "bright_stars.csv").read_text(encoding="utf-8") == "id,name\n1,Sirius\n"
     assert (v1_dst / "eval_fingerprints.json").read_text(encoding="utf-8") == '{"hashes":[]}'
+
+
+def test_pull_kind_with_subpath_copies_without_nesting(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(sync_hf, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(sync_hf, "resolve_token", lambda: "hf_dummy")
+
+    def _fake_snapshot_download(*, repo_id, repo_type, token, allow_patterns, local_dir):
+        assert repo_id == "AryanKulkarni1104/quasar-sft"
+        assert allow_patterns == ["v1/**"]
+        sub = Path(local_dir) / "v1"
+        sub.mkdir(parents=True, exist_ok=True)
+        (sub / "train.jsonl").write_text('{"messages":[]}\n', encoding="utf-8")
+        (sub / "val.jsonl").write_text('{"messages":[]}\n', encoding="utf-8")
+
+    monkeypatch.setattr(sync_hf, "snapshot_download", _fake_snapshot_download)
+    dst = tmp_path / "data" / "sft" / "sft_v1"
+    out = sync_hf.pull_kind("sft", "AryanKulkarni1104/quasar-sft", local_dir=dst, subpath="v1")
+    assert out == dst
+    assert (dst / "train.jsonl").exists()
+    assert (dst / "val.jsonl").exists()
+    assert not (dst / "v1").exists()

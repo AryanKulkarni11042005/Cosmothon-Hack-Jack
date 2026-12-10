@@ -235,7 +235,7 @@ export default function ChatView({ location }) {
 
             {activeEvidence.sources?.map((s, i) => (
               <div key={`src-${i}`} className="evidence-card">
-                <h4>{s.title || s.chunk_id}</h4>
+                <h4>[{i + 1}] {s.title || s.chunk_id}</h4>
                 <div className="evidence-meta">
                   {s.source} · {s.license} · score {s.score}
                 </div>
