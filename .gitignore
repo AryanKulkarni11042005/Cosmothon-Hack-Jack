@@ -57,3 +57,8 @@ llama.cpp/
 # --- GCP VM runs ---
 /runs/
 .venv-train/
+
+# --- Demo app (Gradio + llama-server): catalogs/ephemeris, GGUF downloads, venv ---
+app/data/
+models/
+.venv-app/

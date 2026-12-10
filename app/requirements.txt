@@ -1,0 +1,5 @@
+# Quasar demo UI (Mac/Linux/Windows). The model runs in llama-server (install llama.cpp separately, see README).
+gradio>=6,<7
+openai>=1.40
+skyfield>=1.49
+huggingface_hub>=0.30
