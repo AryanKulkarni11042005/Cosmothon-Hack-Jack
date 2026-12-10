@@ -6,8 +6,9 @@
 Prompt format is the one the model was trained on (CONTRACTS.md v1.1): the same system message builder and the same
 frozen tools_v1 definitions (checksum-checked) as training. Tool calls are executed locally (app/tools.py) and fed
 back until the model gives a final answer. The side panel shows every tool call, its JSON result and the speed.
-RAG (app/rag.py, index from app/build_index.py): top-3 passages in the system message's # Context block when the best
-score passes RAG_THRESHOLD; tool-vs-context routing is explained in app/README.md.
+RAG (app/rag.py, index from app/build_index.py): hybrid search (bge-small/FAISS + BM25, reciprocal rank fusion); the
+top-3 passages go in the system message's # Context block when the best vector score passes RAG_THRESHOLD or the best
+BM25 score passes BM25_THRESHOLD; tool-vs-context routing is explained in app/README.md.
 """
 from __future__ import annotations
 
@@ -34,11 +35,19 @@ SERVER = os.environ.get("QUASAR_SERVER", "http://127.0.0.1:8080/v1")
 client = OpenAI(base_url=SERVER, api_key="not-needed")
 MAX_TOOL_ROUNDS = 4
 
-# RAG (CONTRACTS.md §3): k = 3 passages, only when the best match is at least this cosine similarity
+# RAG (CONTRACTS.md §3): k = 3 passages. Retrieval mode: "hybrid" (vector + BM25, RRF) or "vector" (comparison).
 RAG_K = 3
-# 0.70 chosen on 16 in-domain vs 12 off-topic probe queries (bge-small, full index): in-domain top-1 0.68-0.89,
-# off-topic 0.60-0.65 (except "hi" 0.75, matching "H I region")
-RAG_THRESHOLD = float(os.environ.get("QUASAR_RAG_THRESHOLD", "0.70"))
+RETRIEVAL_MODE = os.environ.get("QUASAR_RETRIEVAL", "hybrid")
+# Passage gate: send passages if EITHER the best vector (cosine) score OR the best BM25 score passes its threshold.
+# Picked with `python app/compare_retrieval.py --thresholds` (20 astronomy vs 16 off-topic queries, 62,773-chunk index):
+# - vector 0.68: all 20 astronomy queries pass (lowest: "Tell me about M42" 0.689); off-topic passing: photosynthesis
+#   0.836, "hi" 0.746, weather 0.702 (same three as at 0.70); next off-topic below is "thanks" 0.672
+# - BM25 9.0: raw BM25 does NOT separate the groups (off-topic median 5.19 > astronomy median 4.68: rare non-astronomy
+#   words like "bread" score high), so it is set just above the highest off-topic score (8.85) and only opens the gate
+#   on unusually strong lexical matches. Retriever agreement didn't separate them either (8/16 off-topic agree).
+RAG_THRESHOLD = float(os.environ.get("QUASAR_RAG_THRESHOLD", "0.68"))
+BM25_THRESHOLD = float(os.environ.get("QUASAR_BM25_THRESHOLD", "9.0"))
+LAST_TURN: dict = {}   # last respond() call's retrieval + speed numbers (read by app/compare_retrieval.py)
 SOURCES_SEP = "\n\n---\n**Sources**"   # appended to shown answers; stripped before history goes back to the model
 RETRIEVER: Retriever | None = None
 RAG_STATUS = "not loaded"
@@ -51,7 +60,9 @@ def load_retriever() -> None:
         print(f"RAG {RAG_STATUS}")
         return
     RETRIEVER = Retriever()
-    RAG_STATUS = f"on: {RETRIEVER.index.ntotal} chunks, threshold {RAG_THRESHOLD}"
+    mode = RETRIEVAL_MODE if RETRIEVER.has_bm25 else "vector (no app/data/bm25: run python app/build_index.py --bm25-only)"
+    RAG_STATUS = (f"on: {RETRIEVER.index.ntotal} chunks, {mode}, gate vector >= {RAG_THRESHOLD}"
+                  + (f" or BM25 >= {BM25_THRESHOLD}" if RETRIEVER.has_bm25 and RETRIEVAL_MODE == "hybrid" else ""))
     print(f"RAG {RAG_STATUS}")
 
 
@@ -63,13 +74,24 @@ def retrieve(user_msg: str, history: list) -> tuple[list[tuple[str, str, str]], 
     prev = next((m["content"] for m in reversed(history) if m["role"] == "user" and isinstance(m.get("content"), str)),
                 None)
     query = f"{prev}\n{user_msg}" if prev else user_msg
-    hits, dt = RETRIEVER.search(query, RAG_K)
-    used = bool(hits) and hits[0][0] >= RAG_THRESHOLD
-    lines = [f"**RAG** ({dt * 1000:.0f} ms, threshold {RAG_THRESHOLD}): "
-             + ("passages sent" if used else "below threshold, no passages sent")]
-    lines += [f"{'[' + str(i) + ']' if used else '·'} {s:.3f} ({c['source']}: {c['title']}) `{c['id']}`"
-              for i, (s, c) in enumerate(hits, 1)]
-    passages = [(c["source"], c["title"], c["text"]) for _, c in hits] if used else []
+    res = RETRIEVER.search(query, RAG_K, mode=RETRIEVAL_MODE)
+    vec_ok = res["best_vec"] is not None and res["best_vec"] >= RAG_THRESHOLD
+    bm25_ok = res["best_bm25"] is not None and res["best_bm25"] >= BM25_THRESHOLD
+    used = bool(res["hits"]) and (vec_ok or bm25_ok)
+    ms = res["ms"]
+    gate = f"best vector {res['best_vec']:.3f} {'≥' if vec_ok else '<'} {RAG_THRESHOLD}"
+    if res["mode"] == "hybrid":
+        gate += f" · best BM25 {res['best_bm25']:.2f} {'≥' if bm25_ok else '<'} {BM25_THRESHOLD}"
+    lines = [f"**RAG {res['mode']}** ({ms['total']:.0f} ms: vector {ms['vector']:.0f}, BM25 {ms['bm25']:.0f}): {gate} → "
+             + ("passages sent" if used else "no passages sent")]
+    for i, h in enumerate(res["hits"], 1):
+        c = h["chunk"]
+        vec = f"vector #{h['vec_rank']} ({h['vec_score']:.3f})" if h["vec_rank"] else "vector –"
+        bm = f"BM25 #{h['bm25_rank']} ({h['bm25_score']:.2f})" if h["bm25_rank"] else "BM25 –"
+        lines.append(f"{'[' + str(i) + ']' if used else '·'} **{c['title']}** ({c['source']}) · {vec} · {bm} · "
+                     f"fused {h['fused']:.4f}")
+    passages = [(h["chunk"]["source"], h["chunk"]["title"], h["chunk"]["text"]) for h in res["hits"]] if used else []
+    LAST_TURN["retrieval"] = {**res, "used": used, "vec_ok": vec_ok, "bm25_ok": bm25_ok, "query": query}
     return passages, ["  \n".join(lines)], query
 
 
@@ -109,6 +131,7 @@ def clean(text: str) -> str:
 
 def respond(user_msg, history, city, lat, lon, use_location):
     """One user turn: model -> (tool calls -> tools -> model)* -> answer. Yields (history, trace)."""
+    LAST_TURN.clear()
     now = datetime.now().astimezone().isoformat(timespec="seconds")
     location = None
     if use_location and lat is not None and lon is not None:
@@ -144,6 +167,7 @@ def respond(user_msg, history, city, lat, lon, use_location):
     yield history, "\n\n".join(trace)
 
     answer, t_start, n_out = "", time.time(), 0
+    LAST_TURN["calls"], LAST_TURN["tools"] = [], []
     for _round in range(MAX_TOOL_ROUNDS + 1):
         t0 = time.time()
         try:
@@ -156,6 +180,7 @@ def respond(user_msg, history, city, lat, lon, use_location):
         msg = r.choices[0].message
         if r.usage:
             n_out += r.usage.completion_tokens or 0
+            LAST_TURN["calls"].append({"prompt": r.usage.prompt_tokens, "out": r.usage.completion_tokens, "s": dt})
             trace.append(f"_model call {_round + 1}: {r.usage.prompt_tokens} prompt + "
                          f"{r.usage.completion_tokens} output tokens in {dt:.1f}s "
                          f"({(r.usage.completion_tokens or 0) / max(dt, 1e-6):.1f} tok/s)_")
@@ -172,6 +197,7 @@ def respond(user_msg, history, city, lat, lon, use_location):
         for c in calls:
             out = tools.run_tool(c["name"], c["arguments"])
             outs.append(out)
+            LAST_TURN["tools"].append({"name": c["name"], "arguments": c["arguments"]})
             msgs.append({"role": "tool", "tool_call_id": c["id"], "name": c["name"],
                          "content": json.dumps(out, separators=(",", ":"))})
             trace.append(f"🔧 **{c['name']}**(`{json.dumps(c['arguments'])}`)\n```json\n{json.dumps(out, indent=1)[:2500]}\n```")
@@ -189,6 +215,7 @@ def respond(user_msg, history, city, lat, lon, use_location):
 
     total = time.time() - t_start
     trace.append(f"**Total:** {total:.1f}s, {n_out} output tokens")
+    LAST_TURN.update(answer=answer, total_s=total, passages_sent=bool(passages))
     yield history + [{"role": "assistant", "content": answer + sources_block(answer, passages)}], "\n\n".join(trace)
 
 

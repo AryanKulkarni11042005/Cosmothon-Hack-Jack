@@ -2,12 +2,15 @@
 
     python app/build_index.py                       # Wikipedia + NASA (non-research) + ORBIT (beginner)
     python app/build_index.py --sources wikipedia nasa
+    python app/build_index.py --bm25-only          # (re)build only the BM25 index from an existing chunks.jsonl
 
 Input:  astro-data/data/processed/corpus_clean.jsonl (download v1/data/corpus_clean.jsonl from the private HF dataset
         AryanKulkarni1104/quasar-astro-data; never the -eval repo)
 Output: app/data/index.faiss (IndexFlatIP over L2-normalised vectors = cosine similarity)
         app/data/chunks.jsonl (one row per vector, same order: id, doc_id, source, title, text)
         app/data/index_meta.json (settings + counts)
+        app/data/bm25/ (bm25s index over the same chunks, same row order; "title. text", lowercased, English
+                        stopwords (bm25s "en_plus"), PyStemmer English stemming)
 
 Passages match the ones the model was trained on (training/gen_sft.py, --passage-chars 1900): same text normalisation
 (section headings dropped, whitespace collapsed), same title clean-up, cut on sentence boundaries, ~1,900 chars.
@@ -25,6 +28,31 @@ CORPUS = REPO / "astro-data" / "data" / "processed" / "corpus_clean.jsonl"
 OUT = Path(__file__).resolve().parent / "data"
 MODEL = "BAAI/bge-small-en-v1.5"
 SENT_RE = re.compile(r"(?<=[.!?])\s+")
+BM25_STOPWORDS = "en_plus"   # bm25s list (179 words, NLTK-style); "en" (33 words) keeps "what/who/how/me/about"
+BM25_STEMMER = "english"     # PyStemmer (Snowball)
+
+
+def bm25_text(row: dict) -> str:
+    """What BM25 indexes for a chunk: the title helps exact-name queries (e.g. "M42", "Proxima Centauri b")."""
+    return f"{row['title']}. {row['text']}"
+
+
+def build_bm25(rows: list[dict], out: Path) -> dict:
+    """bm25s index over the chunks, row i = chunk i of chunks.jsonl. Returns its meta for index_meta.json."""
+    import bm25s
+    import Stemmer
+
+    t0 = time.time()
+    tokens = bm25s.tokenize([bm25_text(r) for r in rows], lower=True, stopwords=BM25_STOPWORDS,
+                            stemmer=Stemmer.Stemmer(BM25_STEMMER), show_progress=False)
+    bm25 = bm25s.BM25()   # defaults: Lucene variant, k1=1.5, b=0.75
+    bm25.index(tokens, show_progress=False)
+    bm25.save(str(out / "bm25"), show_progress=False)
+    meta = {"library": "bm25s", "docs": len(rows), "vocab": len(tokens.vocab), "text": "title. text",
+            "stopwords": BM25_STOPWORDS, "stemmer": f"PyStemmer {BM25_STEMMER}", "method": "lucene k1=1.5 b=0.75",
+            "seconds": round(time.time() - t0, 1)}
+    print(f"bm25: {meta}")
+    return meta
 
 
 def keep(r: dict, sources: set[str]) -> bool:
@@ -85,7 +113,15 @@ def main() -> None:
     ap.add_argument("--overlap-chars", type=int, default=200)
     ap.add_argument("--min-chars", type=int, default=300, help="drop tail chunks shorter than this (training: 300)")
     ap.add_argument("--batch-size", type=int, default=64)
+    ap.add_argument("--bm25-only", action="store_true", help="rebuild app/data/bm25 from the existing chunks.jsonl")
     args = ap.parse_args()
+    if args.bm25_only:
+        with open(OUT / "chunks.jsonl", encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f]
+        meta = json.loads((OUT / "index_meta.json").read_text())
+        meta["bm25"] = build_bm25(rows, OUT)
+        (OUT / "index_meta.json").write_text(json.dumps(meta, indent=1))
+        return
     if not CORPUS.exists():
         raise SystemExit(f"missing {CORPUS}: download v1/data/corpus_clean.jsonl from AryanKulkarni1104/quasar-astro-data")
 
@@ -113,7 +149,8 @@ def main() -> None:
     per_src = {s: sum(r["source"] == s for r in rows) for s in args.sources}
     print(f"{docs} docs -> {len(rows)} chunks {per_src} (skipped {skipped_lists} 'List of' pages) in {t_chunk:.0f}s")
 
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    # NVIDIA GPU (e.g. RTX 3050) > Apple Silicon > CPU
+    device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
     model = SentenceTransformer(MODEL, device=device)
     print(f"embedding with {MODEL} on {device} (max_seq_length {model.max_seq_length})")
     # longest first: batches of similar length waste less padding
@@ -132,11 +169,12 @@ def main() -> None:
     with open(OUT / "chunks.jsonl", "w", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    bm25_meta = build_bm25(rows, OUT)
     meta = {"model": MODEL, "device": device, "sources": args.sources, "chunk_chars": args.chunk_chars,
             "overlap_chars": args.overlap_chars, "min_chars": args.min_chars, "docs": docs, "chunks": len(rows),
             "chunks_per_source": per_src, "skipped_list_pages": skipped_lists, "dim": int(vecs.shape[1]),
             "chunk_seconds": round(t_chunk, 1), "embed_seconds": round(t_embed, 1),
-            "total_seconds": round(time.time() - t0, 1), "corpus": str(CORPUS.relative_to(REPO))}
+            "total_seconds": round(time.time() - t0, 1), "corpus": str(CORPUS.relative_to(REPO)), "bm25": bm25_meta}
     (OUT / "index_meta.json").write_text(json.dumps(meta, indent=1))
     print(json.dumps(meta, indent=1))
     print(f"index.faiss {(OUT / 'index.faiss').stat().st_size / 1e6:.1f} MB, "
