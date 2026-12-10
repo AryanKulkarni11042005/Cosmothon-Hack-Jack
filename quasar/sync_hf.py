@@ -145,6 +145,11 @@ def pull_kind(
         return unpack_data_aws_bundle(cache_parent / "v1_aws", dst)
 
     remote_subpath = (subpath or dst.name).strip("/")
+    allow_patterns = (
+        ["quasar-2b-lora/final_adapter/**"]
+        if kind == "lora" and not subpath
+        else [f"{remote_subpath}/**"]
+    )
     if remote_subpath != dst.name:
         stage_root = REPO_ROOT / "data" / ".cache" / f"hf_{kind}_{remote_subpath.replace('/', '_')}"
         stage_root.mkdir(parents=True, exist_ok=True)
@@ -152,7 +157,7 @@ def pull_kind(
             repo_id=repo_id,
             repo_type=repo_type,
             token=tok,
-            allow_patterns=[f"{remote_subpath}/**"],
+            allow_patterns=allow_patterns,
             local_dir=str(stage_root),
         )
         shutil.copytree(stage_root / remote_subpath, dst, dirs_exist_ok=True)
@@ -162,7 +167,7 @@ def pull_kind(
         repo_id=repo_id,
         repo_type=repo_type,
         token=tok,
-        allow_patterns=[f"{remote_subpath}/**"],
+        allow_patterns=allow_patterns,
         local_dir=str(dst.parent),
     )
     return dst

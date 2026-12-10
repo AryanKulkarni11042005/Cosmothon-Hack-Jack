@@ -83,8 +83,15 @@ else
 fi
 
 echo "=== 4. Fine-tune Qwen/Qwen3.5-2B (bf16 LoRA) & export GGUF (Q8_0, Q4_K_M) ==="
-uv run --no-sync python -m quasar.train.train_sft --sft-dir data/sft/sft_v1 --output-dir data/models/quasar-2b-lora --batch-size 4 --grad-accum 4
-uv run --no-sync python -m quasar.sync_hf push --kind lora --repo "${HF_REPO}"
+if [ "${RETRAIN_LORA:-0}" != "1" ] && [ ! -f "data/models/quasar-2b-lora/final_adapter/adapter_model.safetensors" ]; then
+  uv run --no-sync python -m quasar.sync_hf pull --kind lora --repo "${HF_REPO}" || true
+fi
+if [ "${RETRAIN_LORA:-0}" = "1" ] || [ ! -f "data/models/quasar-2b-lora/final_adapter/adapter_model.safetensors" ]; then
+  uv run --no-sync python -m quasar.train.train_sft --sft-dir data/sft/sft_v1 --output-dir data/models/quasar-2b-lora --batch-size 4 --grad-accum 4
+  uv run --no-sync python -m quasar.sync_hf push --kind lora --repo "${HF_REPO}"
+else
+  echo "=== 4a. Reusing existing LoRA adapter in data/models/quasar-2b-lora/final_adapter (set RETRAIN_LORA=1 to retrain) ==="
+fi
 uv run --no-sync python -m quasar.export.to_gguf --adapter-dir data/models/quasar-2b-lora/final_adapter --out-dir data/models/gguf
 uv run --no-sync python -m quasar.sync_hf push --kind model --repo "${HF_REPO}"
 

@@ -11,17 +11,24 @@ from ..config import MODELS_DIR
 
 
 def _normalize_unsloth_gguf(export_dir: Path, target_file: Path) -> Path:
-    """Move the generated .gguf file out of Unsloth's export folder to `target_file`."""
+    """Move the generated model .gguf out of Unsloth's export folder (`<dir>` or `<dir>_gguf`) to `target_file`."""
     if target_file.exists():
         return target_file
     if export_dir.is_file() and export_dir.suffix == ".gguf":
         shutil.move(str(export_dir), str(target_file))
         return target_file
-    candidates = sorted(export_dir.rglob("*.gguf")) if export_dir.exists() else []
-    if not candidates:
-        raise FileNotFoundError(f"No .gguf file produced in {export_dir}")
-    shutil.move(str(candidates[0]), str(target_file))
-    shutil.rmtree(export_dir, ignore_errors=True)
+
+    gguf_sibling = export_dir.with_name(f"{export_dir.name}_gguf")
+    search_dirs = [d for d in (gguf_sibling, export_dir) if d.exists()]
+    candidates = sorted(p for d in search_dirs for p in d.rglob("*.gguf"))
+    model_candidates = [p for p in candidates if "mmproj" not in p.name.lower()]
+    chosen = (model_candidates or candidates)[:1]
+    if not chosen:
+        raise FileNotFoundError(f"No .gguf file produced in {export_dir} or {gguf_sibling}")
+
+    shutil.move(str(chosen[0]), str(target_file))
+    for d in (export_dir, gguf_sibling):
+        shutil.rmtree(d, ignore_errors=True)
     return target_file
 
 

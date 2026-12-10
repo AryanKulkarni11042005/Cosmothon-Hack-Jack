@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from quasar import sync_hf
+from quasar.export.to_gguf import _normalize_unsloth_gguf
 
 
 def test_ensure_private_repo_blocks_public_repo():
@@ -73,3 +74,17 @@ def test_pull_kind_with_subpath_copies_without_nesting(tmp_path: Path, monkeypat
     assert (dst / "train.jsonl").exists()
     assert (dst / "val.jsonl").exists()
     assert not (dst / "v1").exists()
+
+
+def test_normalize_unsloth_gguf_handles_sibling_gguf_dir_and_skips_mmproj(tmp_path: Path):
+    export_dir = tmp_path / "_tmp_Q8_0"
+    gguf_dir = tmp_path / "_tmp_Q8_0_gguf"
+    export_dir.mkdir()
+    gguf_dir.mkdir()
+    (gguf_dir / "Qwen3.5-2B.BF16-mmproj.gguf").write_bytes(b"mmproj")
+    (gguf_dir / "Qwen3.5-2B.Q8_0.gguf").write_bytes(b"main-model")
+
+    out = _normalize_unsloth_gguf(export_dir, tmp_path / "quasar-2b-Q8_0.gguf")
+    assert out.read_bytes() == b"main-model"
+    assert not export_dir.exists()
+    assert not gguf_dir.exists()
