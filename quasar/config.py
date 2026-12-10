@@ -22,6 +22,7 @@ RAG_DIR = Path(os.getenv("QUASAR_RAG_DIR", REPO_ROOT / "data" / "rag"))
 SFT_DIR = Path(os.getenv("QUASAR_SFT_DIR", REPO_ROOT / "data" / "sft"))
 EVAL_OUT_DIR = Path(os.getenv("QUASAR_EVAL_OUT_DIR", REPO_ROOT / "data" / "eval_out"))
 MODELS_DIR = Path(os.getenv("QUASAR_MODELS_DIR", REPO_ROOT / "data" / "models"))
+CHATS_DB_PATH = Path(os.getenv("QUASAR_CHATS_DB", REPO_ROOT / "data" / "chats.db"))
 
 MODEL_NAME = os.getenv("QUASAR_MODEL_NAME", "Qwen/Qwen3.5-2B")
 EMBED_MODEL_NAME = os.getenv("QUASAR_EMBED_MODEL", "BAAI/bge-small-en-v1.5")

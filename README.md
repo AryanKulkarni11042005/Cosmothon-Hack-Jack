@@ -1,125 +1,116 @@
-# Hack_Jack · Cosmothon V.1 Prototype
+# Quasar · Hack_Jack (Cosmothon)
 
 **Team:** Aryan Kulkarni · Aditya Chavan · Harshal Bangar · Yash Kasle
 
-## Quasar (V0)
-
-**Q**uite **U**nhinged **A**nswers about **S**tars, **A**steroids & **R**ocks: an offline astronomy assistant for
-beginners (Qwen3.5-2B + bf16 LoRA, FAISS RAG, Skyfield tools). *Name subject to change.*
-
-**Current phase:** data acquisition and EDA, in [`astro-data/`](astro-data/).
-
-| Document | What it covers |
-|---|---|
-| [`astro-data/DATA_CARD.md`](astro-data/DATA_CARD.md) | What is in the corpus: sources, licenses, counts, known limitations |
-| [`astro-data/reports/EDA_REPORT.md`](astro-data/reports/EDA_REPORT.md) | The analysis: lengths, topics, reading level, duplicates, contamination, findings, recommendations |
-| [`DECISIONS.md`](DECISIONS.md) | Every data decision and the reason for it |
-| [`astro-data/notebooks/eda.ipynb`](astro-data/notebooks/eda.ipynb) | Interactive version of the EDA |
+**Quasar** (**Q**uite **U**nhinged **A**nswers about **S**tars, **A**steroids & **R**ocks) is an offline-first astronomy assistant powered by a fine-tuned **`Qwen/Qwen3.5-2B`** model (`bf16` LoRA), a **`BAAI/bge-small-en-v1.5` + FAISS** RAG index (~140k astronomy passages), **deterministic Skyfield & optics tools**, sentence-level claim verification, and a ChatGPT/Claude-style web interface with persistent chat history.
 
 ---
 
-## Setup
+## Published Artifacts
 
-### 1. Install uv (once per machine)
+- **Fine-tuned Model (`Q4_K_M` / `Q8_0` GGUFs + LoRA adapter):** [`TearCake/quasar-2b`](https://huggingface.co/TearCake/quasar-2b)
+- **SFT Dataset (`v1/`, 6,818 train / 359 val):** [`AryanKulkarni1104/quasar-sft`](https://huggingface.co/datasets/AryanKulkarni1104/quasar-sft)
+- **Team Artifact Store (RAG index + checkpoints, private):** `TearCake/quasar-artifacts`
 
-Windows (PowerShell):
+---
+
+## Repository Structure
+
+| Path | Purpose |
+|---|---|
+| [`quasar/tools/`](quasar/tools/) | Deterministic tools: `sky_now`, `scope_calc`, `catalog`, `identify`, plus OpenAI/Qwen XML parsing |
+| [`quasar/rag/`](quasar/rag/) | Chunking, float16 FAISS index builder (`build_index.py`), `Retriever`, and recall@k eval |
+| [`quasar/sft/`](quasar/sft/) | Teacher SFT generation, deduplication/quality filter (`quality.py`), and 13-gram decontamination |
+| [`quasar/train/`](quasar/train/) | Unsloth `bf16` LoRA fine-tuning script (`train_sft.py`) for `Qwen/Qwen3.5-2B` |
+| [`quasar/export/`](quasar/export/) | LoRA-to-GGUF export (`to_gguf.py`) and `llama-server` throughput benchmark |
+| [`quasar/eval/`](quasar/eval/) | Astro-QA + SkyBench evaluation (`run_eval.py`) and claim-grounding verifier (`metrics.py`) |
+| [`quasar/backend/`](quasar/backend/) | FastAPI SSE server (`app.py`), OpenAI-compatible `LLMClient`, and SQLite `ChatStore` (`chat_store.py`) |
+| [`frontend/`](frontend/) | React + Vite app: Ask Sky chat + history sidebar + Evidence Drawer, Point & Ask sky reticle, Tools |
+| [`aws/`](aws/) | SageMaker Training Job launcher (`sagemaker_launch.py`), CloudWatch log watcher, and GPU pipeline |
+| [`astro-data/`](astro-data/) | Phase 1 corpus acquisition, cleaning, decontamination, and EDA (`DATA_CARD.md`, `EDA_REPORT.md`) |
+| [`tests/`](tests/) | Unit tests covering backend APIs, chat persistence, RAG, tools, SageMaker config, and SFT/eval |
+
+Related docs: [`CONTRACTS.md`](CONTRACTS.md) · [`Plan.md`](Plan.md) · [`DECISIONS.md`](DECISIONS.md) · [`aws/README.md`](aws/README.md) · [`runs.md`](runs.md)
+
+---
+
+## Quick Start (Local Demo App)
+
+### 1. Prerequisites
+- Python **3.12+** managed with [`uv`](https://docs.astral.sh/uv/)
+- **Node.js 18+** (only needed to rebuild `frontend/dist`)
+- **`llama-server`** (from `llama.cpp`, e.g. `winget install ggml.llamacpp` on Windows) for local 2B inference; without it, FastAPI automatically serves tool + RAG fallback responses.
+
+### 2. Install Python dependencies
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-```
-macOS / Linux:
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-Restart the terminal, then check with `uv --version`.
-
-### 2. Create the environment
-```powershell
-cd astro-data
 uv sync
 ```
-This installs Python 3.12 (if needed) and the exact locked versions from `uv.lock` into `astro-data/.venv/`
-(git-ignored). Without uv's lock file you can use `uv venv --python 3.12` then `uv pip install -r requirements.txt`.
 
-### 3. Check it works
+### 3. Download the fine-tuned model & RAG index
 ```powershell
-uv run python -c "import datasets, transformers, skyfield, datasketch, trafilatura, textstat; print('ok')"
+# Public fine-tuned 2B GGUF (~1.32 GB)
+uv run hf download TearCake/quasar-2b quasar-2b-Q4_K_M.gguf --local-dir data/models/gguf
+
+# Private team RAG index (~376 MB; requires HF login / HF_TOKEN for TearCake/quasar-artifacts)
+uv run python -m quasar.sync_hf pull --kind rag --repo TearCake/quasar-artifacts
 ```
 
-### 4. Local config (needed to fetch web sources)
-Create `astro-data/config.local.yaml` (git-ignored) with your contact email, which goes into the crawler's
-User-Agent:
-```yaml
-http:
-  contact_email: "you@example.com"
+### 4. (Optional) Build the React frontend
+`frontend/dist` is built when you run Vite build; if missing or after UI edits:
+```powershell
+Set-Location frontend
+npm install
+npm run build
+Set-Location ..
 ```
 
-Optional:
-- Hugging Face login, only if a dataset becomes gated: `uv run hf auth login`
-- Jupyter kernel for the notebook:
-  `uv run python -m ipykernel install --user --name quasar-data --display-name "Quasar data (py3.12)"`
+### 5. Launch `llama-server` + FastAPI + UI
+```powershell
+powershell -ExecutionPolicy Bypass -File run_demo.ps1
+```
+Open **`http://127.0.0.1:8000`**.
 
 ---
 
-## Running the pipeline
+## Web App Features
 
-Run everything from inside `astro-data/`. Every step is resumable: rerunning skips finished work.
-
-**1. Sample mode first** (small slices of every source, written to `data/**/_sample/`):
-```powershell
-./run_sample.ps1
-```
-
-**2. Full fetch** (each fetcher also accepts `--sample`):
-
-| Step | Command | Time |
-|---|---|---|
-| Eval sets + fingerprints | `uv run python -m src.fetch.eval_astrobench`, `...eval_astroqa`, `...eval_fingerprints` | minutes |
-| Catalogs | `uv run python -m src.fetch.catalogs_hyg`, `...catalogs_openngc` | minutes |
-| General chat | `uv run python -m src.fetch.general_chat` | ~5 min (1.9 GB download) |
-| ORBIT | `uv run python -m src.fetch.orbit` | ~1 h |
-| arXiv | `uv run python -m src.fetch.arxiv` | ~10 min |
-| NASA | `uv run python -m src.fetch.nasa` | ~1 h (1 req/s) |
-| Wikipedia | `uv run python -m src.fetch.wikipedia` | ~3.5 h (1 req/s) |
-
-**3. Clean, analyse, document:**
-```powershell
-uv run python -m src.clean.run_clean --workers 2     # filters, dedupe, decontamination
-uv run python -m src.eda.make_report                 # reports/EDA_REPORT.md + figures
-uv run python -m src.eda.build_notebook --execute    # notebooks/eda.ipynb
-uv run python -m src.eda.data_card                   # DATA_CARD.md
-```
-
-**4. Release** (after a clean commit):
-```powershell
-uv run python -m src.release.export_release --dry-run   # show what would be packaged
-uv run python -m src.release.export_release             # build releases/v{N}/ and v{N}_eval/
-uv run python -m src.release.export_release --verify releases/v1
-```
-Pushing to Hugging Face (`--push-hf <repo_id>`) creates **private** repos and reads `HF_TOKEN` from the environment.
+1. **Ask Sky (`ChatView`)**
+   - Collapsible **Chat History Sidebar** (`data/chats.db` via SQLite): time-grouped conversations (**Pinned**, **Today**, **Yesterday**, **Previous 7 Days**, **Older**), live search (`GET /api/chats?q=...`), pin/unpin, inline rename, delete, and automatic Evidence restoration.
+   - **Evidence & Citations Drawer:** displays tool JSON results, numbered RAG passages (`[1]`, `[2]`, ...), and sentence-level **Verified / Caution** grounding badges.
+2. **Point & Ask (`PointAndAsk`)**
+   - Interactive altitude/azimuth sky reticle + GPS coordinates calling `identify`, `catalog`, RAG, and `2B` explanation.
+3. **Astronomy Tools (`ToolsView`)**
+   - Direct UI forms for **`sky_now`** (Skyfield planetary/Moon/star positions + twilight), **`scope_calc`** (focal ratio, magnification, exit pupil, Dawes limit, 500-rule), and **`catalog`**.
 
 ---
 
-## Outputs
+## Training Pipeline (AWS SageMaker)
 
-All data lives in `astro-data/data/` (git-ignored); share it through releases, not git.
+Training runs inside an AWS SageMaker GPU job (`ml.g5.xlarge` / `ml.g5.2xlarge`, `ap-south-1`) with CloudWatch log streaming (`Qwen/Qwen3.5-2B`, 2 epochs `bf16` LoRA `r=16, alpha=16` on `AryanKulkarni1104/quasar-sft/v1` -> `train_loss=0.4444`, `eval_loss=0.4971` -> `Q8_0` & `Q4_K_M` GGUFs).
 
-| Path | Contents |
-|---|---|
-| `data/processed/corpus_clean.jsonl` | **The corpus to use**: cleaned Wikipedia, NASA, arXiv and ORBIT docs |
-| `data/processed/{source}.jsonl` | Per-source files as fetched (before cleaning) |
-| `data/processed/general_chat.jsonl` | 1,000 general chat conversations (smol-smoltalk) |
-| `data/processed/bright_stars.csv`, `deep_sky.csv` | Star and deep-sky catalogs for the Skyfield tools |
-| `data/eval_locked/` | Eval sets. **Never train on these.** |
-
-Each corpus record has `id, source, url, title, text, license, attribution, fetched_at, n_chars, n_tokens, meta`,
-plus `reading_level` (beginner / intermediate / research), `topic_bucket` and `topic_buckets` for filtering.
+See [`aws/README.md`](aws/README.md) for dry-run, launch, Spot, and log commands:
+```powershell
+uv run python -m aws.sagemaker_launch --dry-run
+uv run python -m aws.sagemaker_launch --follow
+```
 
 ---
 
-## Troubleshooting
+## Evaluation, Tests & Linting
 
-- **`fasttext-wheel` fails to install (common on Windows):** remove it from `requirements.txt` and reinstall.
-  Language detection falls back to `langdetect`.
-- **Qwen3.5 tokenizer fails to load:** upgrade transformers with `uv pip install -U transformers`.
-- **A fetcher stops with "contact_email is still the placeholder":** create `config.local.yaml` (Setup, step 4).
-- **Running scripts:** always use `uv run python ...` from inside `astro-data/`, or activate `.venv` first.
+```powershell
+# Code quality & unit tests
+uv run ruff check quasar aws tests
+uv run pytest -v
+
+# With llama-server running on http://127.0.0.1:8080/v1:
+uv run python -m quasar.eval.run_eval --mode base --base-url http://127.0.0.1:8080/v1
+uv run python -m quasar.eval.run_eval --mode ft_rag_tools --base-url http://127.0.0.1:8080/v1
+uv run python -m quasar.export.benchmark_speed --base-url http://127.0.0.1:8080/v1
+```
+
+---
+
+## Phase 1 Data Pipeline (`astro-data/`)
+
+Corpus collection, cleaning, 13-gram decontamination, and frozen `v1` / `v1_eval` releases live in [`astro-data/`](astro-data/). See [`astro-data/DATA_CARD.md`](astro-data/DATA_CARD.md) and [`astro-data/reports/EDA_REPORT.md`](astro-data/reports/EDA_REPORT.md) for dataset provenance, licenses, and filtering details.

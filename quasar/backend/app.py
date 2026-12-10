@@ -10,17 +10,24 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from ..config import LLM_BASE_URL, MODEL_NAME, RAG_DIR, REPO_ROOT
+from ..config import CHATS_DB_PATH, LLM_BASE_URL, MODEL_NAME, RAG_DIR, REPO_ROOT
 from ..eval.metrics import verify_claims_against_evidence
 from ..rag.retriever import Retriever
 from ..tools import catalog, execute_tool, identify
+from .chat_store import ChatStore
 from .llm_client import LLMClient
-from .schemas import ChatRequest, HealthResponse, IdentifyRequest
+from .schemas import (
+    ChatPatchRequest,
+    ChatRequest,
+    ChatSaveRequest,
+    HealthResponse,
+    IdentifyRequest,
+)
 
 log = logging.getLogger("quasar.backend")
 
@@ -73,7 +80,12 @@ def _offline_fallback_answer(question: str, sources: list[dict], tool_results: l
     return "\n\n".join(parts)
 
 
-def create_app(*, rag_dir: Path = RAG_DIR, llm_client: LLMClient | None = None) -> FastAPI:
+def create_app(
+    *,
+    rag_dir: Path = RAG_DIR,
+    llm_client: LLMClient | None = None,
+    chat_db_path: Path = CHATS_DB_PATH,
+) -> FastAPI:
     app = FastAPI(title="Quasar Astronomy API", version="0.1.0")
     app.add_middleware(
         CORSMiddleware,
@@ -85,6 +97,7 @@ def create_app(*, rag_dir: Path = RAG_DIR, llm_client: LLMClient | None = None) 
 
     app.state.retriever = _load_optional_retriever(rag_dir)
     app.state.llm = llm_client or LLMClient(base_url=LLM_BASE_URL, model=MODEL_NAME)
+    app.state.chat_store = ChatStore(chat_db_path)
 
     @app.get("/api/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
@@ -96,6 +109,50 @@ def create_app(*, rag_dir: Path = RAG_DIR, llm_client: LLMClient | None = None) 
             rag_chunks=ret.n_chunks if ret else 0,
             llm_reachable=llm_ok,
         )
+
+    @app.get("/api/chats")
+    async def list_chats(q: str | None = None) -> dict[str, Any]:
+        items = await asyncio.to_thread(app.state.chat_store.list_chats, query=q)
+        return {"chats": items}
+
+    @app.get("/api/chats/{chat_id}")
+    async def get_chat(chat_id: str) -> dict[str, Any]:
+        chat = await asyncio.to_thread(app.state.chat_store.get_chat, chat_id)
+        if chat is None:
+            raise HTTPException(status_code=404, detail="Chat not found")
+        return chat
+
+    @app.post("/api/chats")
+    async def save_chat(req: ChatSaveRequest) -> dict[str, Any]:
+        msgs = [m.model_dump() for m in req.messages]
+        return await asyncio.to_thread(
+            app.state.chat_store.save_chat,
+            chat_id=req.id,
+            title=req.title,
+            messages=msgs,
+            pinned=req.pinned,
+        )
+
+    @app.patch("/api/chats/{chat_id}")
+    async def patch_chat(chat_id: str, req: ChatPatchRequest) -> dict[str, Any]:
+        msgs = [m.model_dump() for m in req.messages] if req.messages is not None else None
+        updated = await asyncio.to_thread(
+            app.state.chat_store.update_chat,
+            chat_id,
+            title=req.title,
+            pinned=req.pinned,
+            messages=msgs,
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Chat not found")
+        return updated
+
+    @app.delete("/api/chats/{chat_id}")
+    async def delete_chat(chat_id: str) -> dict[str, Any]:
+        deleted = await asyncio.to_thread(app.state.chat_store.delete_chat, chat_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Chat not found")
+        return {"deleted": True, "id": chat_id}
 
     @app.post("/api/tools/{tool_name}")
     async def run_tool_direct(tool_name: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -230,15 +287,50 @@ def create_app(*, rag_dir: Path = RAG_DIR, llm_client: LLMClient | None = None) 
 
                 full_answer = "".join(answer_chunks).strip()
                 claims = verify_claims_against_evidence(full_answer, evidence_texts)
-                yield _sse(
-                    "done",
-                    {
-                        "answer": full_answer,
+                done_payload: dict[str, Any] = {
+                    "answer": full_answer,
+                    "sources": sources,
+                    "tool_calls": tool_results,
+                    "claims": claims,
+                }
+                if req.chat_id:
+                    target_id = None if req.chat_id == "new" else req.chat_id
+                    existing = (
+                        await asyncio.to_thread(app.state.chat_store.get_chat, target_id)
+                        if target_id
+                        else None
+                    )
+                    prior_msgs = existing["messages"] if existing else []
+                    # Keep rich evidence metadata from earlier turns when available.
+                    history_msgs: list[dict[str, Any]] = []
+                    for idx, m in enumerate(req.messages):
+                        if m.role == "system":
+                            continue
+                        prev = prior_msgs[idx] if idx < len(prior_msgs) and prior_msgs[idx].get("role") == m.role else {}
+                        rec_msg: dict[str, Any] = {"role": m.role, "content": m.content}
+                        if prev.get("sources"):
+                            rec_msg["sources"] = prev["sources"]
+                        if prev.get("toolCalls"):
+                            rec_msg["toolCalls"] = prev["toolCalls"]
+                        if prev.get("claims"):
+                            rec_msg["claims"] = prev["claims"]
+                        history_msgs.append(rec_msg)
+                    history_msgs.append({
+                        "role": "assistant",
+                        "content": full_answer,
                         "sources": sources,
-                        "tool_calls": tool_results,
+                        "toolCalls": tool_results,
                         "claims": claims,
-                    },
-                )
+                    })
+                    saved = await asyncio.to_thread(
+                        app.state.chat_store.save_chat,
+                        chat_id=target_id,
+                        messages=history_msgs,
+                    )
+                    done_payload["chat_id"] = saved["id"]
+                    done_payload["title"] = saved["title"]
+                    done_payload["updated_at"] = saved["updated_at"]
+                yield _sse("done", done_payload)
             except Exception as exc:
                 log.exception("Chat stream error")
                 yield _sse("error", {"message": str(exc)})

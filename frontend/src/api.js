@@ -30,6 +30,48 @@ export async function callIdentify(payload) {
   return res.json();
 }
 
+export async function listChats(query = "") {
+  const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
+  const res = await fetch(apiUrl(`/api/chats${qs}`));
+  if (!res.ok) throw new Error(`Failed to list chats (${res.status})`);
+  const data = await res.json();
+  return data.chats || [];
+}
+
+export async function getChat(chatId) {
+  const res = await fetch(apiUrl(`/api/chats/${encodeURIComponent(chatId)}`));
+  if (!res.ok) throw new Error(`Failed to load chat (${res.status})`);
+  return res.json();
+}
+
+export async function saveChat(payload) {
+  const res = await fetch(apiUrl("/api/chats"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Failed to save chat (${res.status})`);
+  return res.json();
+}
+
+export async function patchChat(chatId, payload) {
+  const res = await fetch(apiUrl(`/api/chats/${encodeURIComponent(chatId)}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Failed to update chat (${res.status})`);
+  return res.json();
+}
+
+export async function deleteChat(chatId) {
+  const res = await fetch(apiUrl(`/api/chats/${encodeURIComponent(chatId)}`), {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(`Failed to delete chat (${res.status})`);
+  return res.json();
+}
+
 export async function streamChat(payload, handlers) {
   const res = await fetch(apiUrl("/api/chat"), {
     method: "POST",

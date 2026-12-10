@@ -33,7 +33,7 @@ class _MockLLM:
 
 
 def test_backend_health_tools_and_identify(tmp_path: Path):
-    app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=_MockLLM())
+    app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=_MockLLM(), chat_db_path=tmp_path / "chats.db")
     client = TestClient(app)
 
     h = client.get("/api/health")
@@ -54,7 +54,7 @@ def test_backend_health_tools_and_identify(tmp_path: Path):
 
 
 def test_backend_sse_chat_with_tool_execution_and_claims(tmp_path: Path):
-    app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=_MockLLM())
+    app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=_MockLLM(), chat_db_path=tmp_path / "chats.db")
     client = TestClient(app)
 
     with client.stream(
@@ -84,7 +84,7 @@ def test_format_context_passages_matches_sft_prompt(tmp_path: Path):
     assert "[2] (bright_stars: bs-1) Rigel is blue-white." in ctx
 
     llm = _MockLLM()
-    app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=llm)
+    app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=llm, chat_db_path=tmp_path / "chats.db")
 
     class _FakeRetriever:
         def retrieve(self, q, k=4):
@@ -103,3 +103,70 @@ def test_format_context_passages_matches_sft_prompt(tmp_path: Path):
     sys_msg = llm.seen_messages[0][0]["content"]
     assert sys_msg.startswith(SYSTEM_PROMPT)
     assert "# Context\n[1] (wikipedia: Mars) Mars appears red due to iron oxide." in sys_msg
+
+
+def test_backend_chat_history_crud_and_sse_persistence(tmp_path: Path):
+    app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=_MockLLM(), chat_db_path=tmp_path / "chats.db")
+    client = TestClient(app)
+
+    assert client.get("/api/chats").json()["chats"] == []
+
+    # Turn 1 with chat_id="new" persists conversation + evidence metadata
+    with client.stream(
+        "POST",
+        "/api/chat",
+        json={
+            "messages": [{"role": "user", "content": "Tell me about M42 Orion Nebula"}],
+            "use_rag": False,
+            "use_tools": True,
+            "chat_id": "new",
+        },
+    ) as resp:
+        assert resp.status_code == 200
+        body = resp.read().decode("utf-8")
+
+    done_line = [line for line in body.splitlines() if line.startswith("data: ")][-1]
+    done = json.loads(done_line[6:])
+    chat_id = done["chat_id"]
+    assert chat_id
+    assert done["title"] == "Tell me about M42 Orion Nebula"
+
+    # Turn 2 appends while preserving Turn 1 toolCalls/claims
+    with client.stream(
+        "POST",
+        "/api/chat",
+        json={
+            "messages": [
+                {"role": "user", "content": "Tell me about M42 Orion Nebula"},
+                {"role": "assistant", "content": done["answer"]},
+                {"role": "user", "content": "Is it bright?"},
+            ],
+            "use_rag": False,
+            "use_tools": False,
+            "chat_id": chat_id,
+        },
+    ) as resp2:
+        assert resp2.status_code == 200
+        resp2.read()
+
+    detail = client.get(f"/api/chats/{chat_id}").json()
+    assert len(detail["messages"]) == 4
+    assert detail["messages"][1]["toolCalls"]
+    assert detail["messages"][1]["claims"]
+
+    # Search, rename, pin, direct create, and delete
+    other = client.post(
+        "/api/chats",
+        json={"title": "Saturn rings", "messages": [{"role": "user", "content": "Why does Saturn have rings?"}]},
+    ).json()
+    assert client.get("/api/chats", params={"q": "Saturn"}).json()["chats"][0]["id"] == other["id"]
+
+    patched = client.patch(f"/api/chats/{chat_id}", json={"title": "Orion M42 Notes", "pinned": True}).json()
+    assert patched["title"] == "Orion M42 Notes"
+    assert patched["pinned"] is True
+
+    listed = client.get("/api/chats").json()["chats"]
+    assert [c["id"] for c in listed] == [chat_id, other["id"]]
+
+    assert client.delete(f"/api/chats/{chat_id}").json() == {"deleted": True, "id": chat_id}
+    assert client.get(f"/api/chats/{chat_id}").status_code == 404
