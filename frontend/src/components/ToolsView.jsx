@@ -1,8 +1,12 @@
 import { useState } from "react";
+import { motion } from "motion/react";
+import { toast } from "sonner";
 import { callTool } from "../api";
 
 export default function ToolsView({ location }) {
   const [skyRes, setSkyRes] = useState(null);
+  const [skyLoading, setSkyLoading] = useState(false);
+
   const [scopeInput, setScopeInput] = useState({
     aperture_mm: 200,
     focal_length_mm: 1200,
@@ -11,19 +15,43 @@ export default function ToolsView({ location }) {
     crop_factor: 1.5,
   });
   const [scopeRes, setScopeRes] = useState(null);
+  const [scopeLoading, setScopeLoading] = useState(false);
+
   const [catName, setCatName] = useState("M42");
   const [catRes, setCatRes] = useState(null);
+  const [catLoading, setCatLoading] = useState(false);
 
   async function runSky() {
-    setSkyRes(await callTool("sky_now", { lat: location.lat, lon: location.lon }));
+    setSkyLoading(true);
+    try {
+      setSkyRes(await callTool("sky_now", { lat: location.lat, lon: location.lon }));
+    } catch (err) {
+      toast.error(`Sky lookup failed: ${err.message}`);
+    } finally {
+      setSkyLoading(false);
+    }
   }
 
   async function runScope() {
-    setScopeRes(await callTool("scope_calc", scopeInput));
+    setScopeLoading(true);
+    try {
+      setScopeRes(await callTool("scope_calc", scopeInput));
+    } catch (err) {
+      toast.error(`Optics calculation failed: ${err.message}`);
+    } finally {
+      setScopeLoading(false);
+    }
   }
 
   async function runCatalog() {
-    setCatRes(await callTool("catalog", { name: catName }));
+    setCatLoading(true);
+    try {
+      setCatRes(await callTool("catalog", { name: catName }));
+    } catch (err) {
+      toast.error(`Catalog search failed: ${err.message}`);
+    } finally {
+      setCatLoading(false);
+    }
   }
 
   return (
@@ -34,10 +62,19 @@ export default function ToolsView({ location }) {
           <p className="evidence-snippet" style={{ marginBottom: 12 }}>
             Location: <span className="num-readout">{location.lat}, {location.lon}</span>
           </p>
-          <button className="btn-primary" onClick={runSky}>
-            Compute Sky Now
+          <button type="button" className="btn-primary" disabled={skyLoading} onClick={runSky}>
+            {skyLoading ? "Computing..." : "Compute Sky Now"}
           </button>
-          {skyRes && <pre className="result-box">{JSON.stringify(skyRes, null, 2)}</pre>}
+          {skyRes && (
+            <motion.pre
+              initial={{ opacity: 0, scale: 0.98 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
+              className="result-box"
+            >
+              {JSON.stringify(skyRes, null, 2)}
+            </motion.pre>
+          )}
         </div>
 
         <div className="surface-card">
@@ -79,10 +116,19 @@ export default function ToolsView({ location }) {
               />
             </label>
           </div>
-          <button className="btn-primary" onClick={runScope}>
-            Calculate Optics
+          <button type="button" className="btn-primary" disabled={scopeLoading} onClick={runScope}>
+            {scopeLoading ? "Calculating..." : "Calculate Optics"}
           </button>
-          {scopeRes && <pre className="result-box">{JSON.stringify(scopeRes, null, 2)}</pre>}
+          {scopeRes && (
+            <motion.pre
+              initial={{ opacity: 0, scale: 0.98 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
+              className="result-box"
+            >
+              {JSON.stringify(scopeRes, null, 2)}
+            </motion.pre>
+          )}
         </div>
 
         <div className="surface-card">
@@ -92,13 +138,25 @@ export default function ToolsView({ location }) {
             <input
               value={catName}
               onChange={(e) => setCatName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") runCatalog();
+              }}
               placeholder="e.g. M42, Sirius, Jupiter, M101"
             />
           </div>
-          <button className="btn-primary" onClick={runCatalog}>
-            Search Catalog
+          <button type="button" className="btn-primary" disabled={catLoading} onClick={runCatalog}>
+            {catLoading ? "Searching..." : "Search Catalog"}
           </button>
-          {catRes && <pre className="result-box">{JSON.stringify(catRes, null, 2)}</pre>}
+          {catRes && (
+            <motion.pre
+              initial={{ opacity: 0, scale: 0.98 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
+              className="result-box"
+            >
+              {JSON.stringify(catRes, null, 2)}
+            </motion.pre>
+          )}
         </div>
       </div>
     </div>

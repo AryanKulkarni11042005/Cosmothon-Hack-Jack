@@ -4,13 +4,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -30,6 +31,7 @@ from .schemas import (
 )
 
 log = logging.getLogger("quasar.backend")
+_RAW_TOOL_CALL_RE = re.compile(r"<tool_call>.*?</tool_call>", re.DOTALL)
 
 SYSTEM_PROMPT = (
     "You are Quasar, a friendly astronomy assistant for beginners. Explain things simply and accurately. "
@@ -47,6 +49,10 @@ def format_context_passages(sources: list[dict]) -> str:
         label = f"{s.get('source', 'corpus')}: {s.get('title') or s.get('chunk_id', idx)}"
         lines.append(f"[{idx}] ({label}) {s['text']}")
     return "\n\n# Context\n" + "\n\n".join(lines)
+
+
+def _session_id(request: Request) -> str:
+    return request.headers.get("X-Session-ID", "").strip()[:64] or "default"
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -111,34 +117,40 @@ def create_app(
         )
 
     @app.get("/api/chats")
-    async def list_chats(q: str | None = None) -> dict[str, Any]:
-        items = await asyncio.to_thread(app.state.chat_store.list_chats, query=q)
+    async def list_chats(request: Request, q: str | None = None) -> dict[str, Any]:
+        sid = _session_id(request)
+        items = await asyncio.to_thread(app.state.chat_store.list_chats, query=q, session_id=sid)
         return {"chats": items}
 
     @app.get("/api/chats/{chat_id}")
-    async def get_chat(chat_id: str) -> dict[str, Any]:
-        chat = await asyncio.to_thread(app.state.chat_store.get_chat, chat_id)
+    async def get_chat(chat_id: str, request: Request) -> dict[str, Any]:
+        sid = _session_id(request)
+        chat = await asyncio.to_thread(app.state.chat_store.get_chat, chat_id, session_id=sid)
         if chat is None:
             raise HTTPException(status_code=404, detail="Chat not found")
         return chat
 
     @app.post("/api/chats")
-    async def save_chat(req: ChatSaveRequest) -> dict[str, Any]:
+    async def save_chat(req: ChatSaveRequest, request: Request) -> dict[str, Any]:
+        sid = _session_id(request)
         msgs = [m.model_dump() for m in req.messages]
         return await asyncio.to_thread(
             app.state.chat_store.save_chat,
             chat_id=req.id,
+            session_id=sid,
             title=req.title,
             messages=msgs,
             pinned=req.pinned,
         )
 
     @app.patch("/api/chats/{chat_id}")
-    async def patch_chat(chat_id: str, req: ChatPatchRequest) -> dict[str, Any]:
+    async def patch_chat(chat_id: str, req: ChatPatchRequest, request: Request) -> dict[str, Any]:
+        sid = _session_id(request)
         msgs = [m.model_dump() for m in req.messages] if req.messages is not None else None
         updated = await asyncio.to_thread(
             app.state.chat_store.update_chat,
             chat_id,
+            session_id=sid,
             title=req.title,
             pinned=req.pinned,
             messages=msgs,
@@ -148,8 +160,9 @@ def create_app(
         return updated
 
     @app.delete("/api/chats/{chat_id}")
-    async def delete_chat(chat_id: str) -> dict[str, Any]:
-        deleted = await asyncio.to_thread(app.state.chat_store.delete_chat, chat_id)
+    async def delete_chat(chat_id: str, request: Request) -> dict[str, Any]:
+        sid = _session_id(request)
+        deleted = await asyncio.to_thread(app.state.chat_store.delete_chat, chat_id, session_id=sid)
         if not deleted:
             raise HTTPException(status_code=404, detail="Chat not found")
         return {"deleted": True, "id": chat_id}
@@ -222,7 +235,9 @@ def create_app(
         return {"identification": ident, "catalog": cat_info, "explanation": explanation, "sources": sources}
 
     @app.post("/api/chat")
-    async def chat_stream(req: ChatRequest) -> StreamingResponse:
+    async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
+        sid = _session_id(request)
+
         async def event_gen() -> AsyncIterator[str]:
             ret: Retriever | None = app.state.retriever
             llm: LLMClient = app.state.llm
@@ -252,30 +267,132 @@ def create_app(
                 answer_chunks: list[str] = []
 
                 if llm_ok:
-                    if req.use_tools:
-                        for _ in range(3):
-                            yield _sse("status", {"stage": "tool_call", "detail": "Checking if astronomy tools are needed..."})
-                            turn = await llm.complete_with_tools(llm_messages, use_tools=True)
-                            if not turn["tool_calls"]:
-                                if turn["content"]:
-                                    answer_chunks.append(turn["content"])
-                                    yield _sse("token", {"text": turn["content"]})
+                    if hasattr(llm, "stream_turn"):
+                        seen_calls: set[tuple[str, str]] = set()
+                        rounds = 3 if req.use_tools else 1
+                        yield _sse("status", {"stage": "generating", "detail": "Thinking..."})
+                        for _ in range(rounds):
+                            round_calls: list[dict[str, Any]] = []
+                            async for ev in llm.stream_turn(llm_messages, use_tools=req.use_tools):
+                                if ev["type"] == "token":
+                                    answer_chunks.append(ev["text"])
+                                    yield _sse("token", {"text": ev["text"]})
+                                elif ev["type"] == "tool_calls":
+                                    round_calls = ev["calls"]
+                            if not round_calls:
                                 break
-                            llm_messages.append({"role": "assistant", "content": turn["content"] or ""})
-                            for tc in turn["tool_calls"]:
+
+                            fresh_tcs: list[dict[str, Any]] = []
+                            for tc in round_calls:
+                                key = (tc["name"], json.dumps(tc.get("arguments") or {}, sort_keys=True))
+                                if key in seen_calls:
+                                    continue
+                                seen_calls.add(key)
+                                fresh_tcs.append(tc)
+
+                            if not fresh_tcs:
+                                break
+
+                            raw_tcs = [
+                                {
+                                    "id": tc.get("id") or f"call_{idx}",
+                                    "type": "function",
+                                    "function": {
+                                        "name": tc["name"],
+                                        "arguments": json.dumps(tc.get("arguments") or {}, ensure_ascii=False),
+                                    },
+                                }
+                                for idx, tc in enumerate(fresh_tcs)
+                            ]
+                            llm_messages.append({
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": raw_tcs,
+                            })
+                            for idx, tc in enumerate(fresh_tcs):
                                 t_res = await asyncio.to_thread(execute_tool, tc["name"], tc["arguments"])
                                 rec = {"tool": tc["name"], "args": tc["arguments"], "result": t_res}
                                 tool_results.append(rec)
                                 t_json = json.dumps(t_res, ensure_ascii=False)
                                 evidence_texts.append(t_json)
                                 yield _sse("tool_result", rec)
-                                llm_messages.append({"role": "tool", "name": tc["name"], "content": t_json})
+                                llm_messages.append({
+                                    "role": "tool",
+                                    "tool_call_id": raw_tcs[idx]["id"],
+                                    "name": tc["name"],
+                                    "content": t_json,
+                                })
 
-                    if not answer_chunks:
-                        yield _sse("status", {"stage": "generating", "detail": "Streaming answer..."})
-                        async for tok in llm.stream_chat(llm_messages):
-                            answer_chunks.append(tok)
-                            yield _sse("token", {"text": tok})
+                        if not answer_chunks:
+                            yield _sse("status", {"stage": "generating", "detail": "Streaming answer..."})
+                            async for ev in llm.stream_turn(llm_messages, use_tools=False):
+                                if ev["type"] == "token":
+                                    answer_chunks.append(ev["text"])
+                                    yield _sse("token", {"text": ev["text"]})
+                    else:
+                        if req.use_tools:
+                            seen_calls: set[tuple[str, str]] = set()
+                            for _ in range(3):
+                                yield _sse("status", {"stage": "tool_call", "detail": "Checking if astronomy tools are needed..."})
+                                turn = await llm.complete_with_tools(llm_messages, use_tools=True)
+                                if not turn["tool_calls"]:
+                                    clean_text = _RAW_TOOL_CALL_RE.sub("", turn["content"] or "").strip()
+                                    if clean_text:
+                                        answer_chunks.append(clean_text)
+                                        yield _sse("token", {"text": clean_text})
+                                    break
+
+                                fresh_tcs = []
+                                for tc in turn["tool_calls"]:
+                                    key = (tc["name"], json.dumps(tc.get("arguments") or {}, sort_keys=True))
+                                    if key in seen_calls:
+                                        continue
+                                    seen_calls.add(key)
+                                    fresh_tcs.append(tc)
+
+                                if not fresh_tcs:
+                                    break
+
+                                raw_tcs = [
+                                    {
+                                        "id": tc.get("id") or f"call_{idx}",
+                                        "type": "function",
+                                        "function": {
+                                            "name": tc["name"],
+                                            "arguments": json.dumps(tc.get("arguments") or {}, ensure_ascii=False),
+                                        },
+                                    }
+                                    for idx, tc in enumerate(fresh_tcs)
+                                ]
+                                llm_messages.append({
+                                    "role": "assistant",
+                                    "content": turn["content"] or "",
+                                    "tool_calls": raw_tcs,
+                                })
+                                for idx, tc in enumerate(fresh_tcs):
+                                    t_res = await asyncio.to_thread(execute_tool, tc["name"], tc["arguments"])
+                                    rec = {"tool": tc["name"], "args": tc["arguments"], "result": t_res}
+                                    tool_results.append(rec)
+                                    t_json = json.dumps(t_res, ensure_ascii=False)
+                                    evidence_texts.append(t_json)
+                                    yield _sse("tool_result", rec)
+                                    call_id = (
+                                        tc.get("id")
+                                        or (raw_tcs[idx].get("id") if idx < len(raw_tcs) else None)
+                                        or f"call_{idx}"
+                                    )
+                                    llm_messages.append({
+                                        "role": "tool",
+                                        "tool_call_id": call_id,
+                                        "name": tc["name"],
+                                        "content": t_json,
+                                    })
+
+                        if not answer_chunks:
+                            yield _sse("status", {"stage": "generating", "detail": "Streaming answer..."})
+                            async for tok in llm.stream_chat(llm_messages):
+                                answer_chunks.append(tok)
+                                yield _sse("token", {"text": tok})
                 else:
                     yield _sse("status", {"stage": "generating", "detail": "Running offline fallback (llama-server offline)..."})
                     fallback = _offline_fallback_answer(user_query, sources, tool_results)
@@ -285,7 +402,9 @@ def create_app(
                         yield _sse("token", {"text": chunk})
                         await asyncio.sleep(0.005)
 
-                full_answer = "".join(answer_chunks).strip()
+                full_answer = _RAW_TOOL_CALL_RE.sub("", "".join(answer_chunks)).strip()
+                if not full_answer and tool_results:
+                    full_answer = "I checked the astronomy catalog, and there is no matching entry for that object."
                 claims = verify_claims_against_evidence(full_answer, evidence_texts)
                 done_payload: dict[str, Any] = {
                     "answer": full_answer,
@@ -296,7 +415,7 @@ def create_app(
                 if req.chat_id:
                     target_id = None if req.chat_id == "new" else req.chat_id
                     existing = (
-                        await asyncio.to_thread(app.state.chat_store.get_chat, target_id)
+                        await asyncio.to_thread(app.state.chat_store.get_chat, target_id, session_id=sid)
                         if target_id
                         else None
                     )
@@ -325,6 +444,7 @@ def create_app(
                     saved = await asyncio.to_thread(
                         app.state.chat_store.save_chat,
                         chat_id=target_id,
+                        session_id=sid,
                         messages=history_msgs,
                     )
                     done_payload["chat_id"] = saved["id"]

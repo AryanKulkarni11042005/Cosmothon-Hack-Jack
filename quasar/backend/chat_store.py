@@ -55,6 +55,7 @@ class ChatStore:
                 """
                 CREATE TABLE IF NOT EXISTS chats (
                     id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL DEFAULT 'default',
                     title TEXT NOT NULL,
                     pinned INTEGER NOT NULL DEFAULT 0,
                     messages_json TEXT NOT NULL DEFAULT '[]',
@@ -63,8 +64,11 @@ class ChatStore:
                 )
                 """
             )
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(chats)").fetchall()}
+            if "session_id" not in cols:
+                conn.execute("ALTER TABLE chats ADD COLUMN session_id TEXT NOT NULL DEFAULT 'default'")
             conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_chats_order ON chats (pinned DESC, updated_at DESC)"
+                "CREATE INDEX IF NOT EXISTS idx_chats_order ON chats (session_id, pinned DESC, updated_at DESC)"
             )
             conn.commit()
 
@@ -91,13 +95,15 @@ class ChatStore:
             "updated_at": row["updated_at"],
         }
 
-    def list_chats(self, query: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+    def list_chats(
+        self, query: str | None = None, limit: int = 100, session_id: str = "default"
+    ) -> list[dict[str, Any]]:
         q = (query or "").strip().lower()
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 "SELECT id, title, pinned, messages_json, created_at, updated_at "
-                "FROM chats ORDER BY pinned DESC, updated_at DESC LIMIT ?",
-                (limit,),
+                "FROM chats WHERE session_id = ? ORDER BY pinned DESC, updated_at DESC LIMIT ?",
+                (session_id, limit),
             ).fetchall()
         items = []
         for row in rows:
@@ -109,11 +115,12 @@ class ChatStore:
             items.append(self._row_to_summary(row))
         return items
 
-    def get_chat(self, chat_id: str) -> dict[str, Any] | None:
+    def get_chat(self, chat_id: str, session_id: str = "default") -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                "SELECT id, title, pinned, messages_json, created_at, updated_at FROM chats WHERE id = ?",
-                (chat_id,),
+                "SELECT id, title, pinned, messages_json, created_at, updated_at "
+                "FROM chats WHERE id = ? AND session_id = ?",
+                (chat_id, session_id),
             ).fetchone()
         return self._row_to_detail(row) if row is not None else None
 
@@ -121,6 +128,7 @@ class ChatStore:
         self,
         *,
         chat_id: str | None = None,
+        session_id: str = "default",
         title: str | None = None,
         messages: list[dict[str, Any]] | None = None,
         pinned: bool | None = None,
@@ -129,20 +137,25 @@ class ChatStore:
         now = _now_iso()
         with self._lock, self._connect() as conn:
             existing = conn.execute(
-                "SELECT id, title, pinned, messages_json, created_at, updated_at FROM chats WHERE id = ?",
-                (cid,),
+                "SELECT id, title, pinned, messages_json, created_at, updated_at "
+                "FROM chats WHERE id = ? AND session_id = ?",
+                (cid, session_id),
             ).fetchone()
 
             if existing is None:
+                # Avoid cross-session PK collision if a random ID is missing in this session
+                collision = conn.execute("SELECT 1 FROM chats WHERE id = ?", (cid,)).fetchone()
+                if collision is not None:
+                    cid = uuid.uuid4().hex
                 msgs = messages or []
                 clean_title = (title or "").strip() or derive_title(msgs)
                 pin_val = 1 if pinned else 0
                 conn.execute(
                     """
-                    INSERT INTO chats (id, title, pinned, messages_json, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO chats (id, session_id, title, pinned, messages_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (cid, clean_title, pin_val, json.dumps(msgs, ensure_ascii=False), now, now),
+                    (cid, session_id, clean_title, pin_val, json.dumps(msgs, ensure_ascii=False), now, now),
                 )
             else:
                 msgs = messages if messages is not None else json.loads(existing["messages_json"] or "[]")
@@ -158,9 +171,9 @@ class ChatStore:
                     """
                     UPDATE chats
                     SET title = ?, pinned = ?, messages_json = ?, updated_at = ?
-                    WHERE id = ?
+                    WHERE id = ? AND session_id = ?
                     """,
-                    (clean_title, pin_val, json.dumps(msgs, ensure_ascii=False), now, cid),
+                    (clean_title, pin_val, json.dumps(msgs, ensure_ascii=False), now, cid, session_id),
                 )
             conn.commit()
             saved = conn.execute(
@@ -173,14 +186,16 @@ class ChatStore:
         self,
         chat_id: str,
         *,
+        session_id: str = "default",
         title: str | None = None,
         pinned: bool | None = None,
         messages: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:
             existing = conn.execute(
-                "SELECT id, title, pinned, messages_json, created_at, updated_at FROM chats WHERE id = ?",
-                (chat_id,),
+                "SELECT id, title, pinned, messages_json, created_at, updated_at "
+                "FROM chats WHERE id = ? AND session_id = ?",
+                (chat_id, session_id),
             ).fetchone()
             if existing is None:
                 return None
@@ -193,8 +208,9 @@ class ChatStore:
             )
             now = _now_iso()
             conn.execute(
-                "UPDATE chats SET title = ?, pinned = ?, messages_json = ?, updated_at = ? WHERE id = ?",
-                (new_title, new_pinned, new_msgs, now, chat_id),
+                "UPDATE chats SET title = ?, pinned = ?, messages_json = ?, updated_at = ? "
+                "WHERE id = ? AND session_id = ?",
+                (new_title, new_pinned, new_msgs, now, chat_id, session_id),
             )
             conn.commit()
             saved = conn.execute(
@@ -203,8 +219,10 @@ class ChatStore:
             ).fetchone()
         return self._row_to_detail(saved)
 
-    def delete_chat(self, chat_id: str) -> bool:
+    def delete_chat(self, chat_id: str, session_id: str = "default") -> bool:
         with self._lock, self._connect() as conn:
-            cur = conn.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
+            cur = conn.execute(
+                "DELETE FROM chats WHERE id = ? AND session_id = ?", (chat_id, session_id)
+            )
             conn.commit()
             return cur.rowcount > 0

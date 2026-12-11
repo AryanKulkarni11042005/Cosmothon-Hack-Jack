@@ -1,7 +1,24 @@
 const API_BASE = (import.meta.env.VITE_API_BASE || "").replace(/\/$/, "");
+const SESSION_KEY = "quasar_session_id";
 
 export function apiUrl(path) {
   return `${API_BASE}${path}`;
+}
+
+export function getSessionId() {
+  let sid = localStorage.getItem(SESSION_KEY);
+  if (!sid) {
+    sid =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(SESSION_KEY, sid);
+  }
+  return sid;
+}
+
+function sessionHeaders(extra = {}) {
+  return { "X-Session-ID": getSessionId(), ...extra };
 }
 
 export async function fetchHealth() {
@@ -32,14 +49,16 @@ export async function callIdentify(payload) {
 
 export async function listChats(query = "") {
   const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
-  const res = await fetch(apiUrl(`/api/chats${qs}`));
+  const res = await fetch(apiUrl(`/api/chats${qs}`), { headers: sessionHeaders() });
   if (!res.ok) throw new Error(`Failed to list chats (${res.status})`);
   const data = await res.json();
   return data.chats || [];
 }
 
 export async function getChat(chatId) {
-  const res = await fetch(apiUrl(`/api/chats/${encodeURIComponent(chatId)}`));
+  const res = await fetch(apiUrl(`/api/chats/${encodeURIComponent(chatId)}`), {
+    headers: sessionHeaders(),
+  });
   if (!res.ok) throw new Error(`Failed to load chat (${res.status})`);
   return res.json();
 }
@@ -47,7 +66,7 @@ export async function getChat(chatId) {
 export async function saveChat(payload) {
   const res = await fetch(apiUrl("/api/chats"), {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: sessionHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error(`Failed to save chat (${res.status})`);
@@ -57,7 +76,7 @@ export async function saveChat(payload) {
 export async function patchChat(chatId, payload) {
   const res = await fetch(apiUrl(`/api/chats/${encodeURIComponent(chatId)}`), {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
+    headers: sessionHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error(`Failed to update chat (${res.status})`);
@@ -67,16 +86,18 @@ export async function patchChat(chatId, payload) {
 export async function deleteChat(chatId) {
   const res = await fetch(apiUrl(`/api/chats/${encodeURIComponent(chatId)}`), {
     method: "DELETE",
+    headers: sessionHeaders(),
   });
   if (!res.ok) throw new Error(`Failed to delete chat (${res.status})`);
   return res.json();
 }
 
-export async function streamChat(payload, handlers) {
+export async function streamChat(payload, handlers, { signal } = {}) {
   const res = await fetch(apiUrl("/api/chat"), {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: sessionHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
+    signal,
   });
   if (!res.ok || !res.body) {
     throw new Error(`Chat request failed (${res.status})`);

@@ -11,6 +11,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import clsx from "clsx";
 
 function groupChats(chats) {
   const now = new Date();
@@ -95,8 +97,12 @@ export default function ChatSidebar({
 
   return (
     <>
-      {mobileOpen && <div className="sidebar-backdrop" onClick={onCloseMobile} />}
-      <aside className={`chat-sidebar ${mobileOpen ? "mobile-open" : ""}`} aria-label="Chat history">
+      <div
+        className={clsx("sidebar-backdrop", mobileOpen && "open")}
+        onClick={onCloseMobile}
+        aria-hidden={!mobileOpen}
+      />
+      <aside className={clsx("chat-sidebar", mobileOpen && "mobile-open")} aria-label="Chat history">
         <div className="sidebar-top">
           <button
             type="button"
@@ -155,109 +161,114 @@ export default function ChatSidebar({
             groups.map(([label, items]) => (
               <div key={label} className="chat-group">
                 <div className="chat-group-label">{label}</div>
-                {items.map((chat) => {
-                  const isActive = chat.id === activeChatId;
-                  const isEditing = editingId === chat.id;
-                  const isConfirming = confirmDeleteId === chat.id;
+                <AnimatePresence mode="popLayout" initial={false}>
+                  {items.map((chat) => {
+                    const isActive = chat.id === activeChatId;
+                    const isEditing = editingId === chat.id;
+                    const isConfirming = confirmDeleteId === chat.id;
 
-                  return (
-                    <div
-                      key={chat.id}
-                      className={`chat-item ${isActive ? "active" : ""}`}
-                      onClick={() => {
-                        if (!isEditing && !streaming) {
-                          setConfirmDeleteId(null);
-                          onSelectChat(chat.id);
-                          onCloseMobile();
-                        }
-                      }}
-                    >
-                      <MessageSquare size={14} className="chat-item-icon" />
+                    return (
+                      <motion.div
+                        key={chat.id}
+                        layout="position"
+                        exit={{ opacity: 0, scale: 0.96 }}
+                        transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
+                        className={clsx("chat-item", isActive && "active")}
+                        onClick={() => {
+                          if (!isEditing && !streaming) {
+                            setConfirmDeleteId(null);
+                            onSelectChat(chat.id);
+                            onCloseMobile();
+                          }
+                        }}
+                      >
+                        <MessageSquare size={14} className="chat-item-icon" />
 
-                      {isEditing ? (
-                        <input
-                          ref={editInputRef}
-                          className="chat-rename-input"
-                          value={draftTitle}
-                          onChange={(e) => setDraftTitle(e.target.value)}
-                          onClick={(e) => e.stopPropagation()}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") commitEdit(chat);
-                            if (e.key === "Escape") setEditingId(null);
-                          }}
-                          onBlur={() => commitEdit(chat)}
-                        />
-                      ) : (
-                        <>
-                          <span className="chat-item-title" title={chat.title}>
-                            {chat.title}
-                          </span>
-                          {chat.pinned && <Pin size={12} className="chat-pin-mark" aria-label="Pinned" />}
-                        </>
-                      )}
+                        {isEditing ? (
+                          <input
+                            ref={editInputRef}
+                            className="chat-rename-input"
+                            value={draftTitle}
+                            onChange={(e) => setDraftTitle(e.target.value)}
+                            onClick={(e) => e.stopPropagation()}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") commitEdit(chat);
+                              if (e.key === "Escape") setEditingId(null);
+                            }}
+                            onBlur={() => commitEdit(chat)}
+                          />
+                        ) : (
+                          <>
+                            <span className="chat-item-title" title={chat.title}>
+                              {chat.title}
+                            </span>
+                            {chat.pinned && <Pin size={12} className="chat-pin-mark" aria-label="Pinned" />}
+                          </>
+                        )}
 
-                      {!isEditing && (
-                        <div className="chat-item-actions" onClick={(e) => e.stopPropagation()}>
-                          {isConfirming ? (
-                            <>
-                              <button
-                                type="button"
-                                className="icon-btn tiny danger"
-                                title="Confirm delete"
-                                aria-label="Confirm delete"
-                                onClick={() => {
-                                  setConfirmDeleteId(null);
-                                  onDeleteChat(chat.id);
-                                }}
-                              >
-                                <Check size={13} />
-                              </button>
-                              <button
-                                type="button"
-                                className="icon-btn tiny"
-                                title="Cancel delete"
-                                aria-label="Cancel delete"
-                                onClick={() => setConfirmDeleteId(null)}
-                              >
-                                <X size={13} />
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                className="icon-btn tiny"
-                                title={chat.pinned ? "Unpin chat" : "Pin chat"}
-                                aria-label={chat.pinned ? "Unpin chat" : "Pin chat"}
-                                onClick={() => onTogglePin(chat.id, !chat.pinned)}
-                              >
-                                {chat.pinned ? <PinOff size={13} /> : <Pin size={13} />}
-                              </button>
-                              <button
-                                type="button"
-                                className="icon-btn tiny"
-                                title="Rename chat"
-                                aria-label="Rename chat"
-                                onClick={(e) => startEdit(chat, e)}
-                              >
-                                <Pencil size={13} />
-                              </button>
-                              <button
-                                type="button"
-                                className="icon-btn tiny danger"
-                                title="Delete chat"
-                                aria-label="Delete chat"
-                                onClick={() => setConfirmDeleteId(chat.id)}
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                        {!isEditing && (
+                          <div className="chat-item-actions" onClick={(e) => e.stopPropagation()}>
+                            {isConfirming ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="icon-btn tiny danger"
+                                  title="Confirm delete"
+                                  aria-label="Confirm delete"
+                                  onClick={() => {
+                                    setConfirmDeleteId(null);
+                                    onDeleteChat(chat.id);
+                                  }}
+                                >
+                                  <Check size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="icon-btn tiny"
+                                  title="Cancel delete"
+                                  aria-label="Cancel delete"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                >
+                                  <X size={13} />
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  className="icon-btn tiny"
+                                  title={chat.pinned ? "Unpin chat" : "Pin chat"}
+                                  aria-label={chat.pinned ? "Unpin chat" : "Pin chat"}
+                                  onClick={() => onTogglePin(chat.id, !chat.pinned)}
+                                >
+                                  {chat.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="icon-btn tiny"
+                                  title="Rename chat"
+                                  aria-label="Rename chat"
+                                  onClick={(e) => startEdit(chat, e)}
+                                >
+                                  <Pencil size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="icon-btn tiny danger"
+                                  title="Delete chat"
+                                  aria-label="Delete chat"
+                                  onClick={() => setConfirmDeleteId(chat.id)}
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </motion.div>
+                    );
+                  })}
+                </AnimatePresence>
               </div>
             ))
           )}

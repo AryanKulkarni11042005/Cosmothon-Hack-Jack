@@ -1,18 +1,43 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Compass, Crosshair, MapPin, Moon } from "lucide-react";
+import { motion, useSpring } from "motion/react";
+import { toast } from "sonner";
 import { callIdentify, callTool } from "../api";
+
+const DIAL_RADIUS_PX = 260 * 0.44; // Matches 44% sky-dome horizon radius inside 260px dial
 
 export default function PointAndAsk({ location, onUpdateLocation }) {
   const [rawAz, setRawAz] = useState(145);
   const [altDeg, setAltDeg] = useState(35);
   const [azOffset, setAzOffset] = useState(0);
   const [sensorsOn, setSensorsOn] = useState(false);
-  const [sensorStatus, setSensorStatus] = useState("Manual aim mode (enable sensors on mobile)");
+  const [sensorStatus, setSensorStatus] = useState("Drag the reticle or enter angles manually");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
   const [calNote, setCalNote] = useState("");
 
+  const dialRef = useRef(null);
+  const draggingRef = useRef(false);
+  const activePointerRef = useRef(null);
+
   const calibratedAz = ((rawAz + azOffset) % 360 + 360) % 360;
+  const rPx = (1 - altDeg / 90) * DIAL_RADIUS_PX;
+  const rad = ((calibratedAz - 90) * Math.PI) / 180;
+  const targetX = rPx * Math.cos(rad);
+  const targetY = rPx * Math.sin(rad);
+
+  const springX = useSpring(targetX, { stiffness: 320, damping: 28, mass: 0.7 });
+  const springY = useSpring(targetY, { stiffness: 320, damping: 28, mass: 0.7 });
+
+  useEffect(() => {
+    if (draggingRef.current) {
+      springX.jump(targetX);
+      springY.jump(targetY);
+    } else {
+      springX.set(targetX);
+      springY.set(targetY);
+    }
+  }, [targetX, targetY, springX, springY]);
 
   useEffect(() => {
     if (!sensorsOn) return;
@@ -27,7 +52,6 @@ export default function PointAndAsk({ location, onUpdateLocation }) {
         setRawAz(Math.round(heading * 10) / 10);
       }
       if (typeof e.beta === "number" && !Number.isNaN(e.beta)) {
-        // Holding phone vertically facing the sky: beta ~ 90 -> horizon (0 deg), beta ~ 0/180 -> tilt
         const pitch = Math.max(0, Math.min(90, Math.round((90 - Math.abs(90 - e.beta)) * 10) / 10));
         setAltDeg(pitch);
       }
@@ -40,6 +64,40 @@ export default function PointAndAsk({ location, onUpdateLocation }) {
     };
   }, [sensorsOn]);
 
+  function aimFromPointer(clientX, clientY) {
+    const el = dialRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const dx = clientX - (rect.left + rect.width / 2);
+    const dy = clientY - (rect.top + rect.height / 2);
+    const maxR = rect.width * 0.44;
+    const dist = Math.min(maxR, Math.hypot(dx, dy));
+    const nextAlt = Math.max(0, Math.min(90, Math.round(90 * (1 - dist / maxR) * 10) / 10));
+    const absAz = (((Math.atan2(dy, dx) * 180) / Math.PI + 90) % 360 + 360) % 360;
+    const nextRaw = Math.round((((absAz - azOffset) % 360 + 360) % 360) * 10) / 10;
+    setAltDeg(nextAlt);
+    setRawAz(nextRaw);
+  }
+
+  function onDialPointerDown(e) {
+    if (draggingRef.current) return; // Multi-touch protection
+    draggingRef.current = true;
+    activePointerRef.current = e.pointerId;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    aimFromPointer(e.clientX, e.clientY);
+  }
+
+  function onDialPointerMove(e) {
+    if (!draggingRef.current || e.pointerId !== activePointerRef.current) return;
+    aimFromPointer(e.clientX, e.clientY);
+  }
+
+  function onDialPointerUp(e) {
+    if (e.pointerId !== activePointerRef.current) return;
+    draggingRef.current = false;
+    activePointerRef.current = null;
+  }
+
   async function enableSensors() {
     try {
       if (
@@ -49,24 +107,33 @@ export default function PointAndAsk({ location, onUpdateLocation }) {
         const perm = await DeviceOrientationEvent.requestPermission();
         if (perm !== "granted") {
           setSensorStatus("Compass permission denied.");
+          toast.error("Compass permission denied");
           return;
         }
       }
       setSensorsOn(true);
       setSensorStatus("Live device compass & tilt active.");
+      toast.success("Phone sensors enabled");
     } catch (err) {
       setSensorStatus(`Sensors unavailable: ${err.message}`);
+      toast.error(`Sensors unavailable: ${err.message}`);
     }
   }
 
   function requestGPS() {
-    if (!navigator.geolocation) return;
-    navigator.geolocation.getCurrentPosition((pos) => {
-      onUpdateLocation({
-        lat: Number(pos.coords.latitude.toFixed(4)),
-        lon: Number(pos.coords.longitude.toFixed(4)),
-      });
-    });
+    if (!navigator.geolocation) {
+      toast.error("Geolocation unsupported in this browser");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(4));
+        const lon = Number(pos.coords.longitude.toFixed(4));
+        onUpdateLocation({ lat, lon });
+        toast.success(`Observer set to ${lat}, ${lon}`);
+      },
+      (err) => toast.error(`GPS error: ${err.message}`),
+    );
   }
 
   async function calibrateOnMoon() {
@@ -76,11 +143,12 @@ export default function PointAndAsk({ location, onUpdateLocation }) {
       const moon = sky.moon;
       const diff = ((moon.az_deg - rawAz + 540) % 360) - 180;
       setAzOffset(Math.round(diff * 10) / 10);
-      setCalNote(
-        `Calibrated to Moon (${moon.phase_name}) at az ${moon.az_deg}°, alt ${moon.alt_deg}°. Offset: ${diff.toFixed(1)}°.`,
-      );
+      const msg = `Calibrated to Moon (${moon.phase_name}) at az ${moon.az_deg}°, alt ${moon.alt_deg}°. Offset: ${diff.toFixed(1)}°.`;
+      setCalNote(msg);
+      toast.success(`Calibrated to ${moon.phase_name}`);
     } catch (err) {
       setCalNote(`Calibration error: ${err.message}`);
+      toast.error(`Calibration error: ${err.message}`);
     }
   }
 
@@ -98,34 +166,41 @@ export default function PointAndAsk({ location, onUpdateLocation }) {
       setResult(res);
     } catch (err) {
       setResult({ explanation: `Identification failed: ${err.message}` });
+      toast.error(`Identification failed: ${err.message}`);
     } finally {
       setLoading(false);
     }
   }
 
-  // Project alt/az onto 260px sky dome reticle (zenith at center, horizon at rim)
-  const rPct = (1 - altDeg / 90) * 44;
-  const rad = ((calibratedAz - 90) * Math.PI) / 180;
-  const markerLeft = 50 + rPct * Math.cos(rad);
-  const markerTop = 50 + rPct * Math.sin(rad);
-
   return (
     <div className="panel-page">
       <div className="point-grid">
         <div className="reticle-card">
-          <h2 style={{ marginTop: 0, fontFamily: "var(--font-display)" }}>Point & Ask Sky Reticle</h2>
-          <div className="reticle-dial">
+          <h2 style={{ marginTop: 0, fontFamily: "var(--font-display)", letterSpacing: "-0.02em" }}>
+            Point & Ask Sky Reticle
+          </h2>
+          <div
+            ref={dialRef}
+            className="reticle-dial"
+            role="slider"
+            aria-label="Sky azimuth and altitude dial"
+            onPointerDown={onDialPointerDown}
+            onPointerMove={onDialPointerMove}
+            onPointerUp={onDialPointerUp}
+            onPointerCancel={onDialPointerUp}
+          >
+            {loading && <div className="reticle-sweep" />}
             <span className="reticle-cardinal n">N</span>
             <span className="reticle-cardinal e">E</span>
             <span className="reticle-cardinal s">S</span>
             <span className="reticle-cardinal w">W</span>
             <div className="reticle-ring" />
+            <div className="reticle-ring-inner" />
             <div className="reticle-crosshair-h" />
             <div className="reticle-crosshair-v" />
-            <div
-              className="reticle-marker"
-              style={{ left: `${markerLeft}%`, top: `${markerTop}%` }}
-            />
+            <div className="reticle-marker-anchor">
+              <motion.div className="reticle-marker" style={{ x: springX, y: springY }} />
+            </div>
           </div>
 
           <div className="field-row">
@@ -136,7 +211,10 @@ export default function PointAndAsk({ location, onUpdateLocation }) {
                 min={0}
                 max={360}
                 value={rawAz}
-                onChange={(e) => setRawAz(Number(e.target.value))}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setRawAz(Number.isFinite(v) ? v : 0);
+                }}
               />
             </div>
             <div className="field-group">
@@ -146,7 +224,10 @@ export default function PointAndAsk({ location, onUpdateLocation }) {
                 min={0}
                 max={90}
                 value={altDeg}
-                onChange={(e) => setAltDeg(Number(e.target.value))}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setAltDeg(Number.isFinite(v) ? Math.max(0, Math.min(90, v)) : 0);
+                }}
               />
             </div>
           </div>
@@ -160,13 +241,13 @@ export default function PointAndAsk({ location, onUpdateLocation }) {
           </p>
 
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-            <button className="btn-ghost" onClick={enableSensors}>
+            <button type="button" className="btn-ghost" onClick={enableSensors}>
               <Compass size={15} /> {sensorsOn ? "Sensors Active" : "Use Phone Sensors"}
             </button>
-            <button className="btn-ghost" onClick={calibrateOnMoon}>
+            <button type="button" className="btn-ghost" onClick={calibrateOnMoon}>
               <Moon size={15} /> Point at Moon & Calibrate
             </button>
-            <button className="btn-ghost" onClick={requestGPS}>
+            <button type="button" className="btn-ghost" onClick={requestGPS}>
               <MapPin size={15} /> Update GPS
             </button>
           </div>
@@ -176,6 +257,7 @@ export default function PointAndAsk({ location, onUpdateLocation }) {
           </p>
 
           <button
+            type="button"
             className="btn-primary"
             style={{ width: "100%", marginTop: 12 }}
             disabled={loading}
@@ -187,15 +269,21 @@ export default function PointAndAsk({ location, onUpdateLocation }) {
         </div>
 
         <div className="surface-card">
-          <h2 style={{ marginTop: 0, fontFamily: "var(--font-display)" }}>Sky Match & Guide</h2>
+          <h2 style={{ marginTop: 0, fontFamily: "var(--font-display)", letterSpacing: "-0.02em" }}>
+            Sky Match & Guide
+          </h2>
           <p className="evidence-snippet">
-            Observer: <span className="num-readout">{location.lat}, {location.lon}</span>. Point
-            your phone toward any bright star, planet, Moon, or Messier object—or adjust the sliders
-            for a desktop preview—then tap Identify.
+            Observer: <span className="num-readout">{location.lat}, {location.lon}</span>. Drag the
+            reticle circle directly, enable phone sensors, or enter coordinates—then tap Identify.
           </p>
 
           {result ? (
-            <>
+            <motion.div
+              key={`${result.identification?.best_match?.name || "res"}-${altDeg}-${calibratedAz}`}
+              initial={{ opacity: 0, y: 6, scale: 0.985 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
+            >
               <div className="result-box" style={{ fontSize: "0.95rem", marginBottom: 14 }}>
                 {result.explanation}
               </div>
@@ -216,11 +304,11 @@ export default function PointAndAsk({ location, onUpdateLocation }) {
                   ))}
                 </div>
               )}
-            </>
+            </motion.div>
           ) : (
             <div className="result-box">
-              No reading yet. Tap <strong>Identify Object Here</strong> to resolve the nearest bright
-              sky target using Skyfield DE421, HYG v4.1, and OpenNGC.
+              No reading yet. Drag the dial or tap <strong>Identify Object Here</strong> to resolve
+              the nearest bright sky target using Skyfield DE421, HYG v4.1, and OpenNGC.
             </div>
           )}
         </div>

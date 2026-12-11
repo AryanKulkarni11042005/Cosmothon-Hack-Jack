@@ -170,3 +170,111 @@ def test_backend_chat_history_crud_and_sse_persistence(tmp_path: Path):
 
     assert client.delete(f"/api/chats/{chat_id}").json() == {"deleted": True, "id": chat_id}
     assert client.get(f"/api/chats/{chat_id}").status_code == 404
+
+
+def test_backend_deduplicates_repeated_tool_calls_and_preserves_tool_ids(tmp_path: Path):
+    class _LoopingToolLLM:
+        model = "quasar-2b-loop"
+
+        def __init__(self):
+            self.seen_calls_history = []
+
+        async def is_reachable(self) -> bool:
+            return True
+
+        async def complete_with_tools(self, messages, *, use_tools=True, temperature=0.2, max_tokens=512):
+            self.seen_calls_history.append(messages)
+            return {
+                "content": "",
+                "tool_calls": [{"id": "call_dup", "name": "catalog", "arguments": {"name": "Gliese 667Cc"}}],
+                "raw_message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call_dup",
+                            "type": "function",
+                            "function": {"name": "catalog", "arguments": '{"name": "Gliese 667Cc"}'},
+                        }
+                    ],
+                },
+            }
+
+        async def stream_chat(self, messages, *, temperature=0.3, max_tokens=700):
+            self.seen_calls_history.append(messages)
+            yield "Proxima Centauri b is the closest known exoplanet."
+
+    llm = _LoopingToolLLM()
+    app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=llm, chat_db_path=tmp_path / "chats.db")
+    client = TestClient(app)
+
+    with client.stream(
+        "POST",
+        "/api/chat",
+        json={"messages": [{"role": "user", "content": "what is the closest exoplanet"}], "use_rag": False, "use_tools": True},
+    ) as resp:
+        assert resp.status_code == 200
+        body = resp.read().decode("utf-8")
+
+    done_line = [line for line in body.splitlines() if line.startswith("data: ")][-1]
+    done = json.loads(done_line[6:])
+    assert len(done["tool_calls"]) == 1
+    assert "Proxima Centauri b" in done["answer"]
+    final_msgs = llm.seen_calls_history[-1]
+    asst_turn = next(m for m in final_msgs if m["role"] == "assistant")
+    tool_turn = next(m for m in final_msgs if m["role"] == "tool")
+    assert asst_turn["tool_calls"][0]["id"] == "call_dup"
+    assert tool_turn["tool_call_id"] == "call_dup"
+
+
+def test_backend_session_scoping_isolates_chat_history(tmp_path: Path):
+    app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=_MockLLM(), chat_db_path=tmp_path / "chats.db")
+    client = TestClient(app)
+
+    alice = client.post(
+        "/api/chats",
+        headers={"X-Session-ID": "alice-browser"},
+        json={"title": "Alice Sky", "messages": [{"role": "user", "content": "Orion"}]},
+    ).json()
+    bob = client.post(
+        "/api/chats",
+        headers={"X-Session-ID": "bob-browser"},
+        json={"title": "Bob Sky", "messages": [{"role": "user", "content": "Saturn"}]},
+    ).json()
+
+    assert [c["id"] for c in client.get("/api/chats", headers={"X-Session-ID": "alice-browser"}).json()["chats"]] == [
+        alice["id"]
+    ]
+    assert [c["id"] for c in client.get("/api/chats", headers={"X-Session-ID": "bob-browser"}).json()["chats"]] == [
+        bob["id"]
+    ]
+    assert client.get(f"/api/chats/{alice['id']}", headers={"X-Session-ID": "bob-browser"}).status_code == 404
+    assert client.delete(f"/api/chats/{alice['id']}", headers={"X-Session-ID": "bob-browser"}).status_code == 404
+
+
+def test_backend_stream_turn_streams_tokens_without_buffering(tmp_path: Path):
+    class _StreamingTurnLLM:
+        model = "quasar-2b-stream"
+
+        async def is_reachable(self) -> bool:
+            return True
+
+        async def stream_turn(self, messages, *, use_tools=True, tool_choice="auto", temperature=0.25, max_tokens=700):
+            for tok in ["Mars ", "is ", "red."]:
+                yield {"type": "token", "text": tok}
+
+    app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=_StreamingTurnLLM(), chat_db_path=tmp_path / "chats.db")
+    client = TestClient(app)
+
+    with client.stream(
+        "POST",
+        "/api/chat",
+        json={"messages": [{"role": "user", "content": "Why is Mars red?"}], "use_rag": False, "use_tools": True},
+    ) as resp:
+        assert resp.status_code == 200
+        body = resp.read().decode("utf-8")
+
+    token_events = [line for line in body.splitlines() if line == "event: token"]
+    assert len(token_events) == 3
+    done_line = [line for line in body.splitlines() if line.startswith("data: ")][-1]
+    assert json.loads(done_line[6:])["answer"] == "Mars is red."
