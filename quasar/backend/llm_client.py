@@ -2,13 +2,20 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
 
 from ..config import LLM_API_KEY, LLM_BASE_URL, MODEL_NAME
-from ..tools import TOOL_SCHEMAS, parse_xml_tool_calls
+from ..contract import TOOLS_V1
+from ..tools import parse_xml_tool_calls
+
+# The model sees exactly the tool definitions it was fine-tuned with (contracts/tools_v1.json, checksum-checked).
+# quasar.tools.TOOL_SCHEMAS (richer: barlow, radius_deg, planets in catalog...) stays for the direct /api/tools
+# endpoints; offering it to the model made it call catalog for planets and invent scope_calc arguments.
+CHAT_TOOLS = TOOLS_V1
 
 
 def _raise_for_status_with_detail(resp: httpx.Response, raw_body: bytes) -> None:
@@ -57,7 +64,7 @@ class LLMClient:
             "stream": False,
         }
         if use_tools:
-            payload["tools"] = TOOL_SCHEMAS
+            payload["tools"] = CHAT_TOOLS
             payload["tool_choice"] = "auto"
 
         async with httpx.AsyncClient(timeout=90.0) as client:
@@ -86,6 +93,35 @@ class LLMClient:
 
         return {"content": content, "tool_calls": calls, "raw_message": msg}
 
+    async def probe_tool(self, messages: list[dict[str, Any]], *, temperature: float = 0.2) -> str | None:
+        """Generate the first few tokens with the tools offered. Returns the tool the model starts to call ("" if it
+        starts a call whose name is cut off), or None if it starts a plain answer.
+
+        Used to route a turn (idea from aryan-branch's app): in sft_v1, tool-call examples never have a # Context block
+        and context examples never call a tool, so with passages attached the model answers from them instead of
+        calling sky_now. Probing without passages shows which kind of turn the model wants."""
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": 16,  # enough for "<tool_call>\n<function=sky_now>"
+            "stream": False,
+            "tools": CHAT_TOOLS,
+            "tool_choice": "auto",
+        }
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            resp = await client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
+            if not resp.is_success:
+                _raise_for_status_with_detail(resp, resp.content)
+            msg = resp.json()["choices"][0]["message"]
+        if msg.get("tool_calls"):
+            return (msg["tool_calls"][0].get("function") or {}).get("name") or ""
+        content = (msg.get("content") or "").lstrip()
+        if content.startswith("<tool_call>"):
+            m = re.search(r"<function=([\w_]+)", content)
+            return m.group(1) if m else ""
+        return None
+
     async def stream_chat(
         self,
         messages: list[dict[str, Any]],
@@ -101,7 +137,7 @@ class LLMClient:
             "stream": True,
         }
         if any(m.get("role") == "tool" for m in messages):
-            payload["tools"] = TOOL_SCHEMAS
+            payload["tools"] = CHAT_TOOLS
             payload["tool_choice"] = "none"
         async with (
             httpx.AsyncClient(timeout=120.0) as client,
@@ -130,8 +166,13 @@ class LLMClient:
         tool_choice: str = "auto",
         temperature: float = 0.25,
         max_tokens: int = 700,
+        send_schemas: bool = True,
     ) -> AsyncIterator[dict[str, Any]]:
-        """Stream tokens immediately when answering, or yield accumulated tool calls when finished."""
+        """Stream tokens immediately when answering, or yield accumulated tool calls when finished.
+
+        send_schemas=False (with use_tools=False) leaves the tool list out entirely. Qwen3.5-2B ignores
+        tool_choice="none" and keeps calling tools when the list is present (0/6 final answers in a test);
+        without it, it answers from the tool results (5/6)."""
         has_tool_history = any(m.get("role") == "tool" for m in messages)
         payload: dict[str, Any] = {
             "model": self.model,
@@ -141,10 +182,10 @@ class LLMClient:
             "stream": True,
         }
         if use_tools:
-            payload["tools"] = TOOL_SCHEMAS
+            payload["tools"] = CHAT_TOOLS
             payload["tool_choice"] = tool_choice
-        elif has_tool_history:
-            payload["tools"] = TOOL_SCHEMAS
+        elif has_tool_history and send_schemas:
+            payload["tools"] = CHAT_TOOLS
             payload["tool_choice"] = "none"
 
         tool_calls_by_idx: dict[int, dict[str, Any]] = {}

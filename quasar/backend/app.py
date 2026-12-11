@@ -6,7 +6,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -16,8 +16,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from ..config import CHATS_DB_PATH, LLM_BASE_URL, MODEL_NAME, RAG_DIR, REPO_ROOT
+from ..config import (
+    CHAT_MODELS,
+    CHATS_DB_PATH,
+    DEFAULT_CHAT_MODEL,
+    RAG_DIR,
+    RAG_K,
+    RAG_MIN_SCORE,
+    REPO_ROOT,
+)
+from ..contract import SYSTEM_PROMPT_V1, passage_tuple, system_message
 from ..eval.metrics import verify_claims_against_evidence
+from ..rag.gate import is_small_talk, relevant_passages
 from ..rag.retriever import Retriever
 from ..tools import catalog, execute_tool, identify
 from .chat_store import ChatStore
@@ -28,17 +38,61 @@ from .schemas import (
     ChatSaveRequest,
     HealthResponse,
     IdentifyRequest,
+    ModelStatus,
 )
 
 log = logging.getLogger("quasar.backend")
 _RAW_TOOL_CALL_RE = re.compile(r"<tool_call>.*?</tool_call>", re.DOTALL)
 
-SYSTEM_PROMPT = (
-    "You are Quasar, a friendly astronomy assistant for beginners. Explain things simply and accurately. "
-    "Use the context passages when they are relevant and cite them like [1]. "
-    "Use a tool for anything that must be calculated (sky positions, telescope maths, object lookups). "
-    "If you are not sure, say so."
-)
+SYSTEM_PROMPT = SYSTEM_PROMPT_V1  # the fixed prompt both models were trained with (quasar/contract.py)
+
+
+def _local_now(client_time: str | None) -> str:
+    """The user's local time as ISO 8601 with UTC offset, as in training ("Current local time: ...").
+    The browser sends it; without a valid one, use this machine's local time (never UTC "Z": the model reads
+    "tonight at 9 pm" against this line, so a UTC time put sky questions hours off)."""
+    if client_time:
+        try:
+            dt = datetime.fromisoformat(client_time.strip())  # Python 3.11+ accepts a trailing "Z"
+            if dt.tzinfo is not None:
+                return dt.isoformat(timespec="seconds")
+        except ValueError:
+            log.warning("Ignoring invalid local_time %r", client_time)
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _location_tuple(loc: Any) -> tuple[str, float, float] | None:
+    """(name, lat, lon) for the "User location: <name>, <lat>, <lon>" line; commas would break the line format."""
+    if loc is None:
+        return None
+    name = " ".join(re.sub(r"[,\n]+", " ", getattr(loc, "name", None) or "").split()) or "My location"
+    return (name[:60], round(float(loc.lat), 2), round(float(loc.lon), 2))
+
+
+COMPUTE_TOOLS = {"sky_now", "identify", "scope_calc"}  # tools whose answers passages cannot give
+NO_ANSWER_TEXT = "Sorry, I couldn't put an answer together for that. Try asking again, or ask one thing at a time."
+
+
+def _clean_args(args: Any) -> dict[str, Any]:
+    """Drop empty optional arguments: the model sometimes sends datetime="None", which made a second identical
+    sky_now call look new to the duplicate check (and the tools treat a missing value as 'now' anyway)."""
+    if not isinstance(args, dict):
+        return {}
+    return {k: v for k, v in args.items() if not (v is None or (isinstance(v, str) and v.strip().lower() in ("", "none", "null")))}
+
+
+def _final_answer_messages(base: list[dict[str, Any]], sources: list[dict], tool_results: list[dict]) -> list[dict]:
+    """System prompt + conversation, with each tool result appended as one more # Context passage (numbered after
+    the RAG passages) instead of tool-call turns. No tool history means the model answers instead of calling tools."""
+    system = dict(base[0])
+    tool_lines = [
+        f"[{len(sources) + i}] (tool: {tr['tool']}) {json.dumps(tr['result'], ensure_ascii=False, separators=(',', ':'))}"
+        for i, tr in enumerate(tool_results, 1)
+    ]
+    if tool_lines:  # same "[n] (source: title) text" lines as the contract's context block
+        joined = "\n".join(tool_lines)
+        system["content"] += ("\n" + joined) if sources else ("\n\n# Context\n" + joined)
+    return [system, *base[1:]]
 
 
 def format_context_passages(sources: list[dict]) -> str:
@@ -90,6 +144,7 @@ def create_app(
     *,
     rag_dir: Path = RAG_DIR,
     llm_client: LLMClient | None = None,
+    llm_clients: dict[str, LLMClient] | None = None,
     chat_db_path: Path = CHATS_DB_PATH,
 ) -> FastAPI:
     app = FastAPI(title="Quasar Astronomy API", version="0.1.0")
@@ -102,18 +157,42 @@ def create_app(
     )
 
     app.state.retriever = _load_optional_retriever(rag_dir)
-    app.state.llm = llm_client or LLMClient(base_url=LLM_BASE_URL, model=MODEL_NAME)
+    # One client per chat model (each model runs in its own llama-server). A single llm_client (tests) becomes the
+    # default model.
+    if llm_clients is not None:
+        clients = dict(llm_clients)
+    elif llm_client is not None:
+        clients = {DEFAULT_CHAT_MODEL: llm_client}
+    else:
+        clients = {mid: LLMClient(base_url=cfg["url"], model=cfg["model"]) for mid, cfg in CHAT_MODELS.items()}
+    app.state.llms = clients
+    app.state.default_model = DEFAULT_CHAT_MODEL if DEFAULT_CHAT_MODEL in clients else next(iter(clients))
+    app.state.llm = clients[app.state.default_model]
     app.state.chat_store = ChatStore(chat_db_path)
 
     @app.get("/api/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
         ret: Retriever | None = app.state.retriever
-        llm_ok = await app.state.llm.is_reachable()
+        ids = list(app.state.llms)
+        reach = await asyncio.gather(*(app.state.llms[i].is_reachable() for i in ids))
+        models = [
+            ModelStatus(
+                id=i,
+                label=CHAT_MODELS.get(i, {}).get("label", i),
+                description=CHAT_MODELS.get(i, {}).get("description", ""),
+                reachable=ok,
+            )
+            for i, ok in zip(ids, reach)
+        ]
+        default_ok = dict(zip(ids, reach))[app.state.default_model]
         return HealthResponse(
             status="ok",
             model=app.state.llm.model,
             rag_chunks=ret.n_chunks if ret else 0,
-            llm_reachable=llm_ok,
+            llm_reachable=default_ok,
+            retrieval=getattr(ret, "mode", "dense") if ret else "off",
+            default_model=app.state.default_model,
+            models=models,
         )
 
     @app.get("/api/chats")
@@ -240,28 +319,54 @@ def create_app(
 
         async def event_gen() -> AsyncIterator[str]:
             ret: Retriever | None = app.state.retriever
-            llm: LLMClient = app.state.llm
+            if req.model and req.model not in app.state.llms:
+                yield _sse("error", {"message": f"Unknown model {req.model!r}; available: {', '.join(app.state.llms)}"})
+                return
+            llm: LLMClient = app.state.llms.get(req.model or app.state.default_model, app.state.llm)
             user_query = next((m.content for m in reversed(req.messages) if m.role == "user"), "")
             sources: list[dict] = []
             tool_results: list[dict] = []
             evidence_texts: list[str] = []
 
             try:
-                if req.use_rag and ret is not None and user_query.strip():
+                small_talk = is_small_talk(user_query)
+                # Greetings/thanks need neither passages nor tools (with tools offered, "Thanks!" got a sky_now report).
+                use_tools = req.use_tools and not small_talk
+                retrieved = req.use_rag and ret is not None and bool(user_query.strip()) and not small_talk
+                if retrieved:
                     yield _sse("status", {"stage": "retrieving", "detail": "Searching astronomy corpus..."})
-                    sources = await asyncio.to_thread(ret.retrieve, user_query, 4)
+                    hits = await asyncio.to_thread(ret.retrieve, user_query, RAG_K)
+                    sources = relevant_passages(hits)  # weak matches would only mislead the model
+                    if hits and not sources:
+                        log.info("RAG gate: best score %.3f < %.2f, no passages for %r",
+                                 max(h["score"] for h in hits), RAG_MIN_SCORE, user_query[:80])
+
+                # Exactly the training format (CONTRACTS.md v1.1): prompt, local time with offset, optional
+                # "User location: <name>, <lat>, <lon>", optional "# Context" with [n] (source: title) passages.
+                now_iso = _local_now(req.local_time)
+                location = _location_tuple(req.location)
+                conversation = [{"role": m.role, "content": m.content} for m in req.messages if m.role != "system"]
+
+                # Tool or passages? sft_v1 never mixes them, so with passages attached the model skips sky_now for
+                # "which planets tonight". Probe the first tokens without passages: if the model starts a computing
+                # tool (sky_now / identify / scope_calc), run a tool turn without passages. A catalog call keeps the
+                # passages: the 2B also probes catalog for "what is a nebula" or planets, which the passages answer.
+                if sources and use_tools and hasattr(llm, "probe_tool"):
+                    probe_msgs = [{"role": "system", "content": system_message(now_iso, location)}, *conversation]
+                    try:
+                        tool = await llm.probe_tool(probe_msgs)
+                        if tool in COMPUTE_TOOLS:
+                            log.info("Routing: %s turn, passages dropped for %r", tool, user_query[:80])
+                            sources = []
+                    except (httpx.HTTPError, RuntimeError, KeyError, ValueError) as exc:
+                        log.warning("Routing probe failed (%s): keeping the passages", exc)
+                if retrieved:
                     evidence_texts.extend(s["text"] for s in sources)
                     yield _sse("sources", {"sources": sources})
 
-                now_str = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-                meta_lines = [f"\nCurrent local time: {now_str}"]
-                if req.location is not None:
-                    meta_lines.append(f"User location: {req.location.lat}, {req.location.lon}")
-                ctx_block = format_context_passages(sources)
-                llm_messages: list[dict[str, Any]] = [
-                    {"role": "system", "content": SYSTEM_PROMPT + "\n" + "\n".join(meta_lines) + ctx_block},
-                    *[{"role": m.role, "content": m.content} for m in req.messages if m.role != "system"],
-                ]
+                sys_content = system_message(now_iso, location, [passage_tuple(s) for s in sources] or None)
+                llm_messages: list[dict[str, Any]] = [{"role": "system", "content": sys_content}, *conversation]
+                n_conv = len(llm_messages) - 1  # conversation turns, before any tool rounds are appended
 
                 llm_ok = await llm.is_reachable()
                 answer_chunks: list[str] = []
@@ -269,11 +374,11 @@ def create_app(
                 if llm_ok:
                     if hasattr(llm, "stream_turn"):
                         seen_calls: set[tuple[str, str]] = set()
-                        rounds = 3 if req.use_tools else 1
+                        rounds = 3 if use_tools else 1
                         yield _sse("status", {"stage": "generating", "detail": "Thinking..."})
                         for _ in range(rounds):
                             round_calls: list[dict[str, Any]] = []
-                            async for ev in llm.stream_turn(llm_messages, use_tools=req.use_tools):
+                            async for ev in llm.stream_turn(llm_messages, use_tools=use_tools):
                                 if ev["type"] == "token":
                                     answer_chunks.append(ev["text"])
                                     yield _sse("token", {"text": ev["text"]})
@@ -284,7 +389,8 @@ def create_app(
 
                             fresh_tcs: list[dict[str, Any]] = []
                             for tc in round_calls:
-                                key = (tc["name"], json.dumps(tc.get("arguments") or {}, sort_keys=True))
+                                tc["arguments"] = _clean_args(tc.get("arguments"))
+                                key = (tc["name"], json.dumps(tc["arguments"], sort_keys=True))
                                 if key in seen_calls:
                                     continue
                                 seen_calls.add(key)
@@ -325,12 +431,17 @@ def create_app(
 
                         if not answer_chunks:
                             yield _sse("status", {"stage": "generating", "detail": "Streaming answer..."})
-                            async for ev in llm.stream_turn(llm_messages, use_tools=False):
+                            # After several tool rounds the model stays in "tool mode": asked for a final answer
+                            # (tool_choice="none", or even with no tool list) it keeps emitting tool calls, so the
+                            # answer came back empty. A fresh turn where the tool results are extra # Context
+                            # passages (the grounded-QA format it was trained on) answered 12/12 in a replay test.
+                            final_msgs = _final_answer_messages(llm_messages[: 1 + n_conv], sources, tool_results)
+                            async for ev in llm.stream_turn(final_msgs, use_tools=False, send_schemas=False):
                                 if ev["type"] == "token":
                                     answer_chunks.append(ev["text"])
                                     yield _sse("token", {"text": ev["text"]})
                     else:
-                        if req.use_tools:
+                        if use_tools:
                             seen_calls: set[tuple[str, str]] = set()
                             for _ in range(3):
                                 yield _sse("status", {"stage": "tool_call", "detail": "Checking if astronomy tools are needed..."})
@@ -344,7 +455,8 @@ def create_app(
 
                                 fresh_tcs = []
                                 for tc in turn["tool_calls"]:
-                                    key = (tc["name"], json.dumps(tc.get("arguments") or {}, sort_keys=True))
+                                    tc["arguments"] = _clean_args(tc.get("arguments"))
+                                    key = (tc["name"], json.dumps(tc["arguments"], sort_keys=True))
                                     if key in seen_calls:
                                         continue
                                     seen_calls.add(key)
@@ -403,8 +515,10 @@ def create_app(
                         await asyncio.sleep(0.005)
 
                 full_answer = _RAW_TOOL_CALL_RE.sub("", "".join(answer_chunks)).strip()
-                if not full_answer and tool_results:
-                    full_answer = "I checked the astronomy catalog, and there is no matching entry for that object."
+                if not full_answer:
+                    # Was a fixed "I checked the astronomy catalog..." sentence, shown even when no catalog lookup ran.
+                    full_answer = NO_ANSWER_TEXT
+                    yield _sse("token", {"text": full_answer})
                 claims = verify_claims_against_evidence(full_answer, evidence_texts)
                 done_payload: dict[str, Any] = {
                     "answer": full_answer,

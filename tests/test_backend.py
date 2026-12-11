@@ -86,9 +86,9 @@ def test_format_context_passages_matches_sft_prompt(tmp_path: Path):
     llm = _MockLLM()
     app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=llm, chat_db_path=tmp_path / "chats.db")
 
-    class _FakeRetriever:
+    class _FakeRetriever:  # real Retriever results always carry the dense cosine as "score"
         def retrieve(self, q, k=4):
-            return [{"source": "wikipedia", "title": "Mars", "text": "Mars appears red due to iron oxide."}]
+            return [{"source": "wikipedia", "title": "Mars", "text": "Mars appears red due to iron oxide.", "score": 0.85}]
 
     app.state.retriever = _FakeRetriever()
     client = TestClient(app)
@@ -278,3 +278,74 @@ def test_backend_stream_turn_streams_tokens_without_buffering(tmp_path: Path):
     assert len(token_events) == 3
     done_line = [line for line in body.splitlines() if line.startswith("data: ")][-1]
     assert json.loads(done_line[6:])["answer"] == "Mars is red."
+
+
+def test_small_talk_and_weak_matches_send_no_context(tmp_path: Path):
+    """'Hi' used to pull in papers about HI (neutral hydrogen); the model then answered about hydrogen."""
+    from quasar.rag.gate import is_small_talk, relevant_passages
+
+    for msg in ["Hi", "hi!", "Hello there", "hey", "Thanks a lot", "thank you", "Good morning", "who are you?", "ok"]:
+        assert is_small_talk(msg), msg
+    for msg in ["Hi, what is a nebula?", "How hot is the Sun?", "Tell me about M42.", "Which planets can I see tonight?"]:
+        assert not is_small_talk(msg), msg
+    assert relevant_passages([{"score": 0.65}, {"score": 0.62}], min_score=0.70) == []
+    assert len(relevant_passages([{"score": 0.71}, {"score": 0.6}], min_score=0.70)) == 2
+
+    llm = _MockLLM()
+    app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=llm, chat_db_path=tmp_path / "chats.db")
+    calls: list[str] = []
+
+    class _FakeRetriever:
+        def retrieve(self, q, k=4):
+            calls.append(q)
+            score = 0.66 if "bread" in q else 0.85
+            return [{"source": "arxiv", "title": "HI survey", "text": "Neutral hydrogen HI gas.", "score": score}]
+
+    app.state.retriever = _FakeRetriever()
+    client = TestClient(app)
+
+    def system_for(text: str) -> str:
+        with client.stream("POST", "/api/chat", json={"messages": [{"role": "user", "content": text}],
+                                                       "use_rag": True, "use_tools": False}) as resp:
+            assert resp.status_code == 200
+            resp.read()
+        return llm.seen_messages[-1][0]["content"]
+
+    assert "# Context" not in system_for("Hi")
+    assert calls == []                                    # small talk: no retrieval at all
+    assert "# Context" not in system_for("How do I bake bread?")   # retrieved, but below the gate
+    assert "# Context" in system_for("What is HI gas?")            # relevant: passages sent
+
+
+def test_model_switch_routes_to_the_chosen_llm_and_uses_the_training_prompt(tmp_path: Path):
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "training"))
+    import sft_checks
+
+    big, mini = _MockLLM(), _MockLLM()
+    big.model, mini.model = "quasar-2b", "quasar-mini-0.8b"
+    app = create_app(rag_dir=tmp_path / "empty_rag", llm_clients={"2b": big, "0.8b": mini},
+                     chat_db_path=tmp_path / "chats.db")
+    client = TestClient(app)
+
+    health = client.get("/api/health").json()
+    assert [m["id"] for m in health["models"]] == ["2b", "0.8b"]
+    assert health["default_model"] == "2b"
+
+    def ask(model, **extra):
+        body = {"messages": [{"role": "user", "content": "Why is Mars red?"}], "use_rag": False, "use_tools": False,
+                "model": model, **extra}
+        with client.stream("POST", "/api/chat", json=body) as resp:
+            return resp.read().decode()
+
+    ask("0.8b", local_time="2026-12-11T21:00:00+05:30", location={"lat": 19.076, "lon": 72.8777, "name": "Mumbai, IN"})
+    assert mini.seen_messages and not big.seen_messages
+    sys_msg = mini.seen_messages[-1][0]["content"]
+    parsed = sft_checks.parse_system_message(sys_msg)  # exactly the training format
+    assert parsed["now"] == "2026-12-11T21:00:00+05:30"
+    assert parsed["location"] == ("Mumbai IN", 19.08, 72.88)
+
+    ask(None)
+    assert big.seen_messages  # no model given -> default (2B)
+    assert "Unknown model" in ask("70b")

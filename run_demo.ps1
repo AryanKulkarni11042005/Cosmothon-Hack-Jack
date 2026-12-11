@@ -1,4 +1,5 @@
-# Start Quasar demo locally: llama-server (port 8080) + FastAPI + built frontend (port 8000).
+# Start Quasar demo locally: llama-server for Quasar 2B (port 8080) and Quasar Mini 0.8B (port 8081), then FastAPI +
+# built frontend (port 8000). The UI's model picker switches between them; a model whose GGUF is missing shows offline.
 $ErrorActionPreference = "Stop"
 
 $wingetLinks = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links"
@@ -10,46 +11,48 @@ $llamaCmd = Get-Command llama-server -ErrorAction SilentlyContinue | Select-Obje
 if (-not $llamaCmd) {
     $llamaCmd = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Recurse -Filter "llama-server.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
 }
-$gguf = @(
-    "data\models\gguf\quasar-2b-Q4_K_M.gguf",
-    "data\models\gguf\Qwen3.5-2B-Q4_K_M.gguf"
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
 
-$llamaProc = $null
-if ($llamaCmd -and $gguf) {
-    $llamaArgs = @(
-        "-m", $gguf,
-        "--port", "8080",
-        "--alias", "quasar-2b",
-        "--jinja",
-        "--reasoning", "off",
-        "-c", "4096"
-    )
-    $chosenDev = $env:QUASAR_LLAMA_DEVICE
-    if (-not $chosenDev) {
-        $devList = & $llamaCmd --list-devices 2>$null
-        $discrete = $devList | Where-Object { $_ -match "^\s*(CUDA\d+|Vulkan\d+):.*(NVIDIA|GeForce|RTX|GTX|Radeon|RX )" } | Select-Object -First 1
-        if ($discrete -match "^\s*([^:\s]+):") {
-            $chosenDev = $Matches[1]
-        }
+# Device: QUASAR_LLAMA_DEVICE, else the first discrete GPU, else CPU (avoids iGPU Vulkan errors).
+$chosenDev = $env:QUASAR_LLAMA_DEVICE
+if ($llamaCmd -and -not $chosenDev) {
+    $devList = & $llamaCmd --list-devices 2>$null
+    $discrete = $devList | Where-Object { $_ -match "^\s*(CUDA\d+|Vulkan\d+):.*(NVIDIA|GeForce|RTX|GTX|Radeon|RX )" } | Select-Object -First 1
+    if ($discrete -match "^\s*([^:\s]+):") {
+        $chosenDev = $Matches[1]
     }
+}
+
+function Start-Llama([string[]]$candidates, [string]$port, [string]$alias) {
+    $gguf = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $gguf) {
+        Write-Warning "$alias GGUF not found ($($candidates -join ', ')); it will show as offline in the UI."
+        return $null
+    }
+    $llamaArgs = @("-m", $gguf, "--port", $port, "--alias", $alias, "--jinja", "--reasoning", "off", "-c", "8192")
     if ($chosenDev) {
-        Write-Host "Starting llama-server with $gguf on http://127.0.0.1:8080 (device: $chosenDev)..."
         $llamaArgs += @("--device", $chosenDev, "-ngl", "all")
     } else {
-        Write-Warning "No discrete GPU found; starting llama-server on CPU (-ngl 0) to avoid iGPU Vulkan errors."
         $llamaArgs += @("-ngl", "0")
     }
-    $llamaProc = Start-Process -FilePath $llamaCmd -ArgumentList $llamaArgs -PassThru -NoNewWindow
+    Write-Host "Starting $alias ($gguf) on http://127.0.0.1:$port (device: $(if ($chosenDev) { $chosenDev } else { 'CPU' }))..."
+    return Start-Process -FilePath $llamaCmd -ArgumentList $llamaArgs -PassThru -NoNewWindow
+}
+
+$procs = @()
+if ($llamaCmd) {
+    $procs += Start-Llama @("data\models\gguf\quasar-2b-Q4_K_M.gguf", "data\models\gguf\Qwen3.5-2B-Q4_K_M.gguf") "8080" "quasar-2b"
+    $procs += Start-Llama @("data\models\quasar-mini\v1\gguf\quasar-mini-0.8b-v1.Q4_K_M.gguf", "data\models\quasar-mini\v1\gguf\quasar-mini-0.8b-v1.Q8_0.gguf") "8081" "quasar-mini-0.8b"
 } else {
-    Write-Warning "llama-server or GGUF missing; starting FastAPI in tool/RAG fallback mode."
+    Write-Warning "llama-server not found; starting FastAPI in tool/RAG fallback mode."
 }
 
 try {
     Write-Host "Starting FastAPI + UI at http://127.0.0.1:8000 ..."
     uv run uvicorn quasar.backend.app:app --host 0.0.0.0 --port 8000
 } finally {
-    if ($llamaProc -and -not $llamaProc.HasExited) {
-        Stop-Process -Id $llamaProc.Id -Force
+    foreach ($p in $procs) {
+        if ($p -and -not $p.HasExited) {
+            Stop-Process -Id $p.Id -Force
+        }
     }
 }

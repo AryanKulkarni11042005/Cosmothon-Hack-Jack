@@ -1,4 +1,4 @@
-"""Build deployable float16 FAISS index (~100-150k chunks) from astro-data v1 corpus_clean.jsonl."""
+"""Build deployable float16 FAISS index (~100-150k chunks) + BM25 index from astro-data v1 corpus_clean.jsonl."""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +14,7 @@ from sentence_transformers import SentenceTransformer
 from tqdm import tqdm
 
 from ..config import CORPUS_CLEAN_PATH, EMBED_MODEL_NAME, MODEL_NAME, RAG_DIR
+from .bm25 import build_bm25
 from .chunker import CHUNK_TOKENS, OVERLAP_TOKENS, chunk_document, get_tokenizer
 
 log = logging.getLogger("rag.build")
@@ -87,6 +88,7 @@ def build_faiss_index(
     max_chunks: int = 140_000,
     batch_size: int = 128,
     sample_docs: int | None = None,
+    build_bm25_index: bool = True,
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     chunks, stats = select_and_chunk(corpus_path, max_chunks=max_chunks, sample_docs=sample_docs)
@@ -137,6 +139,8 @@ def build_faiss_index(
     }
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     log.info("Wrote %s (%.1f MB) and %s (%.1f MB)", index_path, meta["index_bytes"] / 1e6, chunks_path, meta["chunks_bytes"] / 1e6)
+    if build_bm25_index:
+        meta["bm25"] = build_bm25(out_dir, chunks=chunks)  # same chunk order as the FAISS rows
     return meta
 
 
@@ -148,6 +152,7 @@ def main():
     ap.add_argument("--max-chunks", type=int, default=140_000)
     ap.add_argument("--batch-size", type=int, default=128)
     ap.add_argument("--sample-docs", type=int, default=None, help="Quick smoke test on first N docs")
+    ap.add_argument("--no-bm25", action="store_true", help="Skip building the BM25 index (data/rag/bm25/)")
     args = ap.parse_args()
     build_faiss_index(
         args.corpus,
@@ -155,6 +160,7 @@ def main():
         max_chunks=args.max_chunks,
         batch_size=args.batch_size,
         sample_docs=args.sample_docs,
+        build_bm25_index=not args.no_bm25,
     )
 
 

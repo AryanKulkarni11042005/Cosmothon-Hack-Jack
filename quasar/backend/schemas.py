@@ -15,6 +15,8 @@ class ChatMessage(BaseModel):
 class LocationIn(BaseModel):
     lat: float = Field(..., ge=-90.0, le=90.0)
     lon: float = Field(..., ge=-180.0, le=180.0)
+    # Place name for the "User location: <name>, <lat>, <lon>" line the models were trained on (CONTRACTS.md v1.1)
+    name: str | None = Field(default=None, max_length=80)
 
 
 class ChatRequest(BaseModel):
@@ -23,6 +25,10 @@ class ChatRequest(BaseModel):
     use_rag: bool = True
     use_tools: bool = True
     chat_id: str | None = None
+    # Which chat model answers ("2b" or "0.8b", see quasar.config.CHAT_MODELS); None = the default model
+    model: str | None = None
+    # The user's local time as ISO 8601 with UTC offset (from the browser); None = this server's local time
+    local_time: str | None = None
 
 
 class StoredChatMessage(BaseModel):
@@ -57,8 +63,18 @@ class IdentifyRequest(BaseModel):
     explain: bool = True
 
 
+class ModelStatus(BaseModel):
+    id: str
+    label: str
+    description: str
+    reachable: bool
+
+
 class HealthResponse(BaseModel):
     status: str
     model: str
     rag_chunks: int
     llm_reachable: bool
+    retrieval: str = "dense"
+    default_model: str = "2b"
+    models: list[ModelStatus] = Field(default_factory=list)

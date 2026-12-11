@@ -12,11 +12,34 @@ services:
       - 0.0.0.0
       - --port
       - "8080"
+      - --alias
+      - quasar-2b
       - --jinja
       - --reasoning
       - "off"
       - -c
-      - "4096"
+      - "8192"
+
+  llama-server-mini:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    ports:
+      - "8081:8081"
+    volumes:
+      - ./data/models/quasar-mini/v1/gguf:/models:ro
+    command:
+      - -m
+      - /models/quasar-mini-0.8b-v1.Q4_K_M.gguf
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8081"
+      - --alias
+      - quasar-mini-0.8b
+      - --jinja
+      - --reasoning
+      - "off"
+      - -c
+      - "8192"
 
   backend:
     build: .
@@ -27,5 +50,7 @@ services:
     environment:
       - QUASAR_LLM_URL=http://llama-server:8080/v1
       - QUASAR_MODEL_NAME=quasar-2b
+      - QUASAR_MINI_LLM_URL=http://llama-server-mini:8081/v1
     depends_on:
       - llama-server
+      - llama-server-mini

@@ -60,8 +60,14 @@ uv sync
 # Public fine-tuned 2B GGUF (~1.32 GB)
 uv run hf download TearCake/quasar-2b quasar-2b-Q4_K_M.gguf --local-dir data/models/gguf
 
+# Quasar Mini 0.8B GGUF (~547 MB; private, needs HF login): same sft_v1 data, faster
+uv run hf download AryanKulkarni1104/quasar-mini-0.8b --include "v1/gguf/*Q4_K_M*" --local-dir data/models/quasar-mini
+
 # Private team RAG index (~376 MB; requires HF login / HF_TOKEN for TearCake/quasar-artifacts)
 uv run python -m quasar.sync_hf pull --kind rag --repo TearCake/quasar-artifacts
+
+# BM25 keyword index for hybrid retrieval (~20 s, ~126 MB, built from data/rag/chunks.jsonl)
+uv run python -m quasar.rag.bm25
 ```
 
 ### 4. (Optional) Build the React frontend
@@ -74,10 +80,27 @@ Set-Location ..
 ```
 
 ### 5. Launch `llama-server` + FastAPI + UI
+Windows (starts both models and the backend):
 ```powershell
 powershell -ExecutionPolicy Bypass -File run_demo.ps1
 ```
-Open **`http://127.0.0.1:8000`**.
+macOS / Linux (three terminals):
+```bash
+llama-server -m data/models/gguf/quasar-2b-Q4_K_M.gguf --port 8080 --alias quasar-2b --jinja --reasoning off -c 8192
+llama-server -m data/models/quasar-mini/v1/gguf/quasar-mini-0.8b-v1.Q4_K_M.gguf --port 8081 --alias quasar-mini-0.8b --jinja --reasoning off -c 8192
+uv run uvicorn quasar.backend.app:app --host 127.0.0.1 --port 8000
+```
+Open **`http://127.0.0.1:8000`** and pick **Quasar 2B** or **Quasar Mini 0.8B** in the chat header. A model whose
+server is not running shows as offline. Ports/URLs: `QUASAR_LLM_URL` (2B, default `:8080`), `QUASAR_MINI_LLM_URL`
+(0.8B, default `:8081`), `QUASAR_DEFAULT_MODEL` (`2b`).
+
+**How a chat turn works (both models).** The backend sends exactly the training format (`CONTRACTS.md` v1.1, built by
+`quasar/contract.py` and checked against `training/sft_checks.py` in the tests): the frozen `contracts/tools_v1.json`,
+the local time with UTC offset, `User location: <name>, <lat>, <lon>`, and up to 3 hybrid-retrieved passages
+(FAISS + BM25, RRF) when the best one scores >= 0.70. Greetings skip retrieval and tools. Because `sft_v1` never mixes
+passages with tool calls, the backend first asks the model for a few tokens without passages: if it starts
+`sky_now`, `identify` or `scope_calc`, the turn runs as a tool turn without passages. If the model ends a tool turn
+without text, the final answer is generated from the tool results passed as extra context passages.
 
 ---
 
