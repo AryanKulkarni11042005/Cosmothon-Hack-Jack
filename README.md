@@ -36,6 +36,11 @@
 
 Related docs: [`CONTRACTS.md`](CONTRACTS.md) · [`BENCHMARKS.md`](BENCHMARKS.md) · [`Plan.md`](Plan.md) · [`DECISIONS.md`](DECISIONS.md) · [`aws/README.md`](aws/README.md) · [`runs.md`](runs.md)
 
+From `aryan-branch` (merged): [`CLAUDE.md`](CLAUDE.md) (project rules, repo ids, shared training settings) ·
+[`training/`](training/) (SFT generation, smoke data, contract checks, Quasar-Mini 0.8B and 2B notebooks) ·
+[`training/gcp/README.md`](training/gcp/README.md) (2B on a GCP L4 VM) · [`app/README.md`](app/README.md) (the earlier
+Gradio demo for Quasar-Mini) · [`eval/run_astroqa.py`](eval/run_astroqa.py) (Astro-QA harness).
+
 ---
 
 ## Quick Start (Local Demo App)

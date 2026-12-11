@@ -1,75 +1,40 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Check,
-  MessageSquare,
-  PanelLeftClose,
-  Pencil,
-  Pin,
-  PinOff,
-  Plus,
-  Search,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Check, Compass, MessageSquare, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Trash2, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import clsx from "clsx";
+import { BRAND } from "../brand";
 
 function groupChats(chats) {
   const now = new Date();
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const oneDay = 24 * 60 * 60 * 1000;
-
-  const buckets = {
-    Pinned: [],
-    Today: [],
-    Yesterday: [],
-    "Previous 7 Days": [],
-    "Previous 30 Days": [],
-    Older: [],
-  };
-
+  const day = 24 * 60 * 60 * 1000;
+  const buckets = { Pinned: [], Today: [], Yesterday: [], "Previous 7 days": [], "Previous 30 days": [], Older: [] };
   for (const chat of chats) {
     if (chat.pinned) {
       buckets.Pinned.push(chat);
       continue;
     }
     const ts = new Date(chat.updated_at || chat.created_at || Date.now()).getTime();
-    if (ts >= todayStart) {
-      buckets.Today.push(chat);
-    } else if (ts >= todayStart - oneDay) {
-      buckets.Yesterday.push(chat);
-    } else if (ts >= todayStart - 7 * oneDay) {
-      buckets["Previous 7 Days"].push(chat);
-    } else if (ts >= todayStart - 30 * oneDay) {
-      buckets["Previous 30 Days"].push(chat);
-    } else {
-      buckets.Older.push(chat);
-    }
+    if (ts >= todayStart) buckets.Today.push(chat);
+    else if (ts >= todayStart - day) buckets.Yesterday.push(chat);
+    else if (ts >= todayStart - 7 * day) buckets["Previous 7 days"].push(chat);
+    else if (ts >= todayStart - 30 * day) buckets["Previous 30 days"].push(chat);
+    else buckets.Older.push(chat);
   }
-
   return Object.entries(buckets).filter(([, items]) => items.length > 0);
 }
 
-export default function ChatSidebar({
-  chats,
-  activeChatId,
-  loading,
-  streaming,
-  mobileOpen,
-  searchQuery,
-  onSearchChange,
-  onNewChat,
-  onSelectChat,
-  onRenameChat,
-  onTogglePin,
-  onDeleteChat,
-  onCollapse,
-  onCloseMobile,
-}) {
+const VIEWS = [
+  { id: "chat", label: "Chat", Icon: MessageSquare },
+  { id: "point", label: "Point & Ask", Icon: Compass },
+];
+
+export default function ChatSidebar({ chat, view, onNavigate, health, activeModel, mobileOpen, onCloseMobile, onCollapse }) {
   const [editingId, setEditingId] = useState(null);
   const [draftTitle, setDraftTitle] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const editInputRef = useRef(null);
+  const groups = useMemo(() => groupChats(chat.chats), [chat.chats]);
 
   useEffect(() => {
     if (editingId) {
@@ -78,157 +43,153 @@ export default function ChatSidebar({
     }
   }, [editingId]);
 
-  const groups = useMemo(() => groupChats(chats), [chats]);
-
-  function startEdit(chat, e) {
-    e.stopPropagation();
-    setConfirmDeleteId(null);
-    setEditingId(chat.id);
-    setDraftTitle(chat.title);
-  }
-
-  function commitEdit(chat) {
+  function commitEdit(c) {
     const trimmed = draftTitle.trim();
     setEditingId(null);
-    if (trimmed && trimmed !== chat.title) {
-      onRenameChat(chat.id, trimmed);
-    }
+    if (trimmed && trimmed !== c.title) chat.renameChat(c.id, trimmed);
   }
+
+  // Status of the model currently picked in the chat header (falls back to the backend default's status).
+  const llmLive = activeModel ? activeModel.reachable : Boolean(health?.llm_reachable);
+  const modelLabel = activeModel?.label || BRAND.model;
 
   return (
     <>
-      <div
-        className={clsx("sidebar-backdrop", mobileOpen && "open")}
-        onClick={onCloseMobile}
-        aria-hidden={!mobileOpen}
-      />
-      <aside className={clsx("chat-sidebar", mobileOpen && "mobile-open")} aria-label="Chat history">
-        <div className="sidebar-top">
-          <button
-            type="button"
-            className="btn-new-chat"
-            disabled={streaming}
-            onClick={() => {
-              onNewChat();
-              onCloseMobile();
-            }}
-          >
-            <Plus size={15} />
-            New chat
-          </button>
+      <div className={clsx("sidebar-backdrop", mobileOpen && "open")} onClick={onCloseMobile} aria-hidden={!mobileOpen} />
+      <aside className={clsx("sidebar", mobileOpen && "mobile-open")} aria-label="Navigation and chat history">
+        <div className="sidebar-head">
+          <div className="brand">
+            <img src={BRAND.logo} alt="" className="brand-logo" />
+            <span className="brand-name">{BRAND.name}</span>
+          </div>
           <button
             type="button"
             className="icon-btn"
-            title="Collapse sidebar"
-            aria-label="Collapse sidebar"
+            title="Close sidebar"
+            aria-label="Close sidebar"
             onClick={() => {
               onCollapse();
               onCloseMobile();
             }}
           >
-            <PanelLeftClose size={16} />
+            <PanelLeftClose size={17} />
           </button>
         </div>
+
+        <button
+          type="button"
+          className="new-chat-btn"
+          disabled={chat.streaming}
+          onClick={() => {
+            chat.newChat();
+            onNavigate("chat");
+            onCloseMobile();
+          }}
+        >
+          <Plus size={16} />
+          New chat
+        </button>
+
+        <nav className="view-nav" aria-label="Views">
+          {VIEWS.map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              className={clsx("view-nav-item", view === id && "active")}
+              aria-current={view === id ? "page" : undefined}
+              onClick={() => {
+                onNavigate(id);
+                onCloseMobile();
+              }}
+            >
+              <Icon size={16} />
+              {label}
+            </button>
+          ))}
+        </nav>
 
         <div className="sidebar-search">
           <Search size={14} className="sidebar-search-icon" />
           <input
             type="text"
-            placeholder="Search chats..."
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="Search chats"
+            aria-label="Search chats"
+            value={chat.searchQuery}
+            onChange={(e) => chat.setSearchQuery(e.target.value)}
           />
-          {searchQuery && (
-            <button
-              type="button"
-              className="icon-btn tiny"
-              aria-label="Clear search"
-              onClick={() => onSearchChange("")}
-            >
+          {chat.searchQuery && (
+            <button type="button" className="icon-btn tiny" aria-label="Clear search" onClick={() => chat.setSearchQuery("")}>
               <X size={13} />
             </button>
           )}
         </div>
 
         <div className="sidebar-list">
-          {loading && chats.length === 0 ? (
-            <div className="sidebar-empty">Loading history...</div>
+          {chat.loadingChats && chat.chats.length === 0 ? (
+            <div className="sidebar-empty">Loading chats</div>
           ) : groups.length === 0 ? (
-            <div className="sidebar-empty">
-              {searchQuery ? "No matching chats." : "No saved chats yet. Ask a question to start."}
-            </div>
+            <div className="sidebar-empty">{chat.searchQuery ? "No matching chats." : "Your chats will show up here."}</div>
           ) : (
             groups.map(([label, items]) => (
               <div key={label} className="chat-group">
                 <div className="chat-group-label">{label}</div>
-                <AnimatePresence mode="popLayout" initial={false}>
-                  {items.map((chat) => {
-                    const isActive = chat.id === activeChatId;
-                    const isEditing = editingId === chat.id;
-                    const isConfirming = confirmDeleteId === chat.id;
-
+                <AnimatePresence initial={false}>
+                  {items.map((c) => {
+                    const isActive = c.id === chat.activeChatId && view === "chat";
+                    const isEditing = editingId === c.id;
+                    const isConfirming = confirmDeleteId === c.id;
                     return (
                       <motion.div
-                        key={chat.id}
+                        key={c.id}
                         layout="position"
-                        exit={{ opacity: 0, scale: 0.96 }}
-                        transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
+                        exit={{ opacity: 0, height: 0 }}
+                        transition={{ duration: 0.16, ease: [0.23, 1, 0.32, 1] }}
                         className={clsx("chat-item", isActive && "active")}
                         onClick={() => {
-                          if (!isEditing && !streaming) {
-                            setConfirmDeleteId(null);
-                            onSelectChat(chat.id);
-                            onCloseMobile();
-                          }
+                          if (isEditing || chat.streaming) return;
+                          setConfirmDeleteId(null);
+                          chat.selectChat(c.id);
+                          onNavigate("chat");
+                          onCloseMobile();
                         }}
                       >
-                        <MessageSquare size={14} className="chat-item-icon" />
-
                         {isEditing ? (
                           <input
                             ref={editInputRef}
                             className="chat-rename-input"
                             value={draftTitle}
+                            aria-label="Chat title"
                             onChange={(e) => setDraftTitle(e.target.value)}
                             onClick={(e) => e.stopPropagation()}
                             onKeyDown={(e) => {
-                              if (e.key === "Enter") commitEdit(chat);
+                              if (e.key === "Enter") commitEdit(c);
                               if (e.key === "Escape") setEditingId(null);
                             }}
-                            onBlur={() => commitEdit(chat)}
+                            onBlur={() => commitEdit(c)}
                           />
                         ) : (
-                          <>
-                            <span className="chat-item-title" title={chat.title}>
-                              {chat.title}
-                            </span>
-                            {chat.pinned && <Pin size={12} className="chat-pin-mark" aria-label="Pinned" />}
-                          </>
+                          <span className="chat-item-title" title={c.title}>
+                            {c.title}
+                          </span>
                         )}
 
                         {!isEditing && (
-                          <div className="chat-item-actions" onClick={(e) => e.stopPropagation()}>
+                          <div className={clsx("chat-item-actions", isConfirming && "show")} onClick={(e) => e.stopPropagation()}>
                             {isConfirming ? (
                               <>
                                 <button
                                   type="button"
                                   className="icon-btn tiny danger"
-                                  title="Confirm delete"
+                                  title="Delete"
                                   aria-label="Confirm delete"
                                   onClick={() => {
                                     setConfirmDeleteId(null);
-                                    onDeleteChat(chat.id);
+                                    chat.removeChat(c.id);
                                   }}
                                 >
                                   <Check size={13} />
                                 </button>
-                                <button
-                                  type="button"
-                                  className="icon-btn tiny"
-                                  title="Cancel delete"
-                                  aria-label="Cancel delete"
-                                  onClick={() => setConfirmDeleteId(null)}
-                                >
+                                <button type="button" className="icon-btn tiny" title="Cancel" aria-label="Cancel delete" onClick={() => setConfirmDeleteId(null)}>
                                   <X size={13} />
                                 </button>
                               </>
@@ -237,27 +198,31 @@ export default function ChatSidebar({
                                 <button
                                   type="button"
                                   className="icon-btn tiny"
-                                  title={chat.pinned ? "Unpin chat" : "Pin chat"}
-                                  aria-label={chat.pinned ? "Unpin chat" : "Pin chat"}
-                                  onClick={() => onTogglePin(chat.id, !chat.pinned)}
+                                  title={c.pinned ? "Unpin" : "Pin"}
+                                  aria-label={c.pinned ? "Unpin chat" : "Pin chat"}
+                                  onClick={() => chat.togglePin(c.id, !c.pinned)}
                                 >
-                                  {chat.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+                                  {c.pinned ? <PinOff size={13} /> : <Pin size={13} />}
                                 </button>
                                 <button
                                   type="button"
                                   className="icon-btn tiny"
-                                  title="Rename chat"
+                                  title="Rename"
                                   aria-label="Rename chat"
-                                  onClick={(e) => startEdit(chat, e)}
+                                  onClick={() => {
+                                    setConfirmDeleteId(null);
+                                    setEditingId(c.id);
+                                    setDraftTitle(c.title);
+                                  }}
                                 >
                                   <Pencil size={13} />
                                 </button>
                                 <button
                                   type="button"
                                   className="icon-btn tiny danger"
-                                  title="Delete chat"
+                                  title="Delete"
                                   aria-label="Delete chat"
-                                  onClick={() => setConfirmDeleteId(chat.id)}
+                                  onClick={() => setConfirmDeleteId(c.id)}
                                 >
                                   <Trash2 size={13} />
                                 </button>
@@ -272,6 +237,20 @@ export default function ChatSidebar({
               </div>
             ))
           )}
+        </div>
+
+        <div className="sidebar-foot">
+          <span className={clsx("status-dot", llmLive && "live")} aria-hidden="true" />
+          <div className="sidebar-foot-text">
+            <span className="sidebar-foot-model">{modelLabel}</span>
+            <span className="sidebar-foot-sub">
+              {health == null
+                ? "Connecting"
+                : llmLive
+                  ? `Online · ${health.rag_chunks.toLocaleString()} passages`
+                  : "Model offline · library and tools only"}
+            </span>
+          </div>
         </div>
       </aside>
     </>

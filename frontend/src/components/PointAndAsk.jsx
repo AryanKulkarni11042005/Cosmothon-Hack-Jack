@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { Compass, Crosshair, MapPin, Moon } from "lucide-react";
+import { Compass, Crosshair, MapPin, Moon, PanelLeftOpen } from "lucide-react";
+import clsx from "clsx";
 import { motion, useSpring } from "motion/react";
 import { toast } from "sonner";
 import { callIdentify, callTool } from "../api";
 
 const DIAL_RADIUS_PX = 260 * 0.44; // Matches 44% sky-dome horizon radius inside 260px dial
 
-export default function PointAndAsk({ location, onUpdateLocation }) {
+export default function PointAndAsk({ location, onUpdateLocation, sidebarHidden, onShowSidebar }) {
   const [rawAz, setRawAz] = useState(145);
   const [altDeg, setAltDeg] = useState(35);
   const [azOffset, setAzOffset] = useState(0);
@@ -173,11 +174,26 @@ export default function PointAndAsk({ location, onUpdateLocation }) {
   }
 
   return (
+    <section className="chat">
+      <header className="chat-top">
+        <div className="chat-top-left">
+          <button
+            type="button"
+            className={clsx("icon-btn", !sidebarHidden && "mobile-only")}
+            title="Open sidebar"
+            aria-label="Open sidebar"
+            onClick={onShowSidebar}
+          >
+            <PanelLeftOpen size={17} />
+          </button>
+          <span className="chat-title">Point & Ask</span>
+        </div>
+      </header>
     <div className="panel-page">
       <div className="point-grid">
         <div className="reticle-card">
-          <h2 style={{ marginTop: 0, fontFamily: "var(--font-display)", letterSpacing: "-0.02em" }}>
-            Point & Ask Sky Reticle
+          <h2 className="panel-title">
+            Aim at the sky
           </h2>
           <div
             ref={dialRef}
@@ -269,8 +285,8 @@ export default function PointAndAsk({ location, onUpdateLocation }) {
         </div>
 
         <div className="surface-card">
-          <h2 style={{ marginTop: 0, fontFamily: "var(--font-display)", letterSpacing: "-0.02em" }}>
-            Sky Match & Guide
+          <h2 className="panel-title">
+            What is there
           </h2>
           <p className="evidence-snippet">
             Observer: <span className="num-readout">{location.lat}, {location.lon}</span>. Drag the
@@ -314,5 +330,6 @@ export default function PointAndAsk({ location, onUpdateLocation }) {
         </div>
       </div>
     </div>
+    </section>
   );
 }

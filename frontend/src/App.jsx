@@ -1,127 +1,125 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Compass, MessageSquare, Telescope } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { Toaster } from "sonner";
 import "sonner/dist/styles.css";
 import clsx from "clsx";
 import { fetchHealth } from "./api";
+import useChat from "./useChat";
+import ChatSidebar from "./components/ChatSidebar";
 import ChatView from "./components/ChatView";
 import PointAndAsk from "./components/PointAndAsk";
-import ToolsView from "./components/ToolsView";
+import SpaceBackground from "./components/SpaceBackground";
 
-const TABS = [
-  { id: "chat", label: "Ask Sky", Icon: MessageSquare },
-  { id: "point", label: "Point & Ask", Icon: Compass },
-  { id: "tools", label: "Tools", Icon: Telescope },
-];
+// The Tools page (raw tool forms + JSON) is hidden for now; chat shows which tool was used instead.
+// It still exists in components/ToolsView.jsx.
+
+const MODEL_KEY = "quasar_model";
+const HEALTH_EVERY_MS = 15000;
+
+function readStored(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
 
 export default function App() {
-  const [tab, setTab] = useState("chat");
-  const [location, setLocation] = useState({ lat: 18.5204, lon: 73.8567 });
+  const [view, setView] = useState("chat");
+  const [location, setLocation] = useState({ lat: 18.5204, lon: 73.8567, name: "Pune" });
   const [health, setHealth] = useState(null);
-  const [clipInset, setClipInset] = useState("inset(4px 66% 4px 4px round 7px)");
+  const [sidebarHidden, setSidebarHidden] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [modelChoice, setModelChoice] = useState(() => readStored(MODEL_KEY));
 
-  const wrapRef = useRef(null);
-  const tabRefs = useRef({});
-
-  useEffect(() => {
+  const refreshHealth = useCallback(() => {
     fetchHealth()
       .then(setHealth)
-      .catch(() => setHealth({ status: "offline", llm_reachable: false, rag_chunks: 0 }));
+      .catch(() => setHealth({ status: "offline", llm_reachable: false, rag_chunks: 0, models: [] }));
   }, []);
 
-  const updateClip = useCallback((activeId) => {
-    const wrap = wrapRef.current;
-    const btn = tabRefs.current[activeId];
-    if (!wrap || !btn) return;
-    const wrapW = wrap.clientWidth;
-    const left = btn.offsetLeft;
-    const right = Math.max(4, wrapW - left - btn.offsetWidth);
-    setClipInset(`inset(4px ${right}px 4px ${left}px round 7px)`);
-  }, []);
+  // Poll so the model picker notices when a llama-server is started or stopped.
+  useEffect(() => {
+    refreshHealth();
+    const t = setInterval(refreshHealth, HEALTH_EVERY_MS);
+    return () => clearInterval(t);
+  }, [refreshHealth]);
 
-  useLayoutEffect(() => {
-    updateClip(tab);
-    const wrap = wrapRef.current;
-    if (!wrap || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => updateClip(tab));
-    ro.observe(wrap);
-    return () => ro.disconnect();
-  }, [tab, updateClip]);
+  const models = useMemo(() => health?.models || [], [health]);
+  // The saved choice if the backend knows it, else the backend's default.
+  const model = useMemo(() => {
+    if (modelChoice && models.some((m) => m.id === modelChoice)) return modelChoice;
+    return health?.default_model || models[0]?.id || null;
+  }, [modelChoice, models, health]);
+  const activeModel = models.find((m) => m.id === model) || null;
+
+  function chooseModel(id) {
+    setModelChoice(id);
+    try {
+      localStorage.setItem(MODEL_KEY, id);
+    } catch {
+      // storage blocked: the choice still applies for this visit
+    }
+  }
+
+  const chat = useChat({ location, model });
+
+  function showSidebar() {
+    setSidebarHidden(false);
+    setMobileSidebarOpen(true);
+  }
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="app-shell">
-        <header className="topbar">
-          <div className="brand">
-            <img src="/quasar-logo.jpg" alt="Quasar logo" className="brand-logo" />
-            <div className="brand-text">
-              <span className="brand-title">Quasar</span>
-              <span className="brand-sub">Qwen3.5-2B · Offline Astronomy Guide</span>
-            </div>
-          </div>
+      <SpaceBackground />
+      <div className={clsx("app", sidebarHidden && "sidebar-hidden")}>
+        {!sidebarHidden && (
+          <ChatSidebar
+            chat={chat}
+            view={view}
+            onNavigate={setView}
+            health={health}
+            activeModel={activeModel}
+            mobileOpen={mobileSidebarOpen}
+            onCloseMobile={() => setMobileSidebarOpen(false)}
+            onCollapse={() => setSidebarHidden(true)}
+          />
+        )}
 
-          <nav ref={wrapRef} className="nav-tabs-wrap" aria-label="Primary views">
-            <div className="nav-tabs-layer">
-              {TABS.map(({ id, label, Icon }) => (
-                <button
-                  key={id}
-                  ref={(el) => {
-                    tabRefs.current[id] = el;
-                  }}
-                  type="button"
-                  className={clsx("nav-tab", tab === id && "active")}
-                  aria-current={tab === id ? "page" : undefined}
-                  onClick={() => setTab(id)}
-                >
-                  <Icon size={15} /> {label}
-                </button>
-              ))}
-            </div>
-
-            <div
-              className="nav-tabs-layer nav-tabs-active-layer"
-              aria-hidden="true"
-              style={{ clipPath: clipInset }}
-            >
-              {TABS.map(({ id, label, Icon }) => (
-                <span key={id} className="nav-tab nav-tab-active-clone">
-                  <Icon size={15} /> {label}
-                </span>
-              ))}
-            </div>
-          </nav>
-
-          <div className="status-bar">
-            <span className="status-pill">
-              <span className={clsx("status-dot", health?.llm_reachable && "live")} />
-              {health?.llm_reachable ? "2B LLM live" : "LLM offline (tool/RAG fallback)"}
-            </span>
-            <span className="status-pill num-readout">
-              RAG {health ? `${health.rag_chunks.toLocaleString()} chunks` : "..."}
-            </span>
-          </div>
-        </header>
-
-        <main className="view-stage">
-          <AnimatePresence mode="popLayout" initial={false}>
+        <main className="main">
+          <AnimatePresence mode="wait" initial={false}>
             <motion.div
-              key={tab}
-              initial={{ opacity: 0, scale: 0.992 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.992 }}
-              transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
-              style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
+              key={view}
+              className="view"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.14 }}
             >
-              {tab === "chat" && <ChatView location={location} onUpdateLocation={setLocation} />}
-              {tab === "point" && <PointAndAsk location={location} onUpdateLocation={setLocation} />}
-              {tab === "tools" && <ToolsView location={location} />}
+              {view === "chat" ? (
+                <ChatView
+                  chat={chat}
+                  location={location}
+                  onUpdateLocation={setLocation}
+                  sidebarHidden={sidebarHidden}
+                  onShowSidebar={showSidebar}
+                  models={models}
+                  model={model}
+                  onChooseModel={chooseModel}
+                />
+              ) : (
+                <PointAndAsk
+                  location={location}
+                  onUpdateLocation={setLocation}
+                  sidebarHidden={sidebarHidden}
+                  onShowSidebar={showSidebar}
+                />
+              )}
             </motion.div>
           </AnimatePresence>
         </main>
-
-        <Toaster position="bottom-right" theme="dark" richColors />
       </div>
+      <Toaster position="bottom-right" theme="dark" toastOptions={{ className: "toast" }} />
     </MotionConfig>
   );
 }

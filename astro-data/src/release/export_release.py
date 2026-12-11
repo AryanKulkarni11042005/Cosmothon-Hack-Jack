@@ -181,7 +181,41 @@ def push(local: Path, repo_id: str, dry_run: bool) -> None:
         raise ReleaseError(f"{repo_id} exists and is PUBLIC; refusing to upload")
     api.upload_folder(repo_id=repo_id, repo_type="dataset", folder_path=str(local), path_in_repo=local.name,
                       commit_message=f"Add release {local.name}")
+    api.upload_file(path_or_fileobj=hub_readme(local, repo_id).encode("utf-8"), path_in_repo="README.md",
+                    repo_id=repo_id, repo_type="dataset", commit_message=f"README for {local.name}")
     print(f"uploaded {local} -> datasets/{repo_id}/{local.name} (private)")
+
+
+def hub_readme(local: Path, repo_id: str) -> str:
+    """Root README for the HF repo: load_dataset configs point at the latest uploaded version's files."""
+    v = local.name
+    if v.endswith("_eval"):
+        return (f"# Quasar eval sets ({v})\n\n**Evaluation data. NEVER use for training. Do not redistribute.**\n\n"
+                f"Files are in `{v}/`; checksums in `{v}/MANIFEST.json`.\n")
+    return f"""---
+configs:
+- config_name: corpus
+  data_files: "{v}/data/corpus_clean.jsonl"
+  default: true
+- config_name: general_chat
+  data_files: "{v}/data/general_chat.jsonl"
+---
+# Quasar (V0) astronomy corpus ({v})
+
+Private dataset for the Quasar astronomy assistant. Full description: `{v}/DATA_CARD.md`; analysis:
+`{v}/reports/EDA_REPORT.md`; checksums: `{v}/MANIFEST.json`.
+
+```python
+from datasets import load_dataset
+corpus = load_dataset("{repo_id}", "corpus", split="train")        # cleaned RAG / SFT source docs
+chat = load_dataset("{repo_id}", "general_chat", split="train")    # 1,000 smol-smoltalk conversations
+beginner = corpus.filter(lambda r: r["reading_level"] == "beginner")
+```
+
+On Colab or Kaggle, log in first (the repo is private): `from huggingface_hub import login; login()`.
+Catalogs (`bright_stars.csv`, `deep_sky.csv`) and per-source files are in `{v}/data/`; fetch one with
+`huggingface_hub.hf_hub_download("{repo_id}", "{v}/data/deep_sky.csv", repo_type="dataset")`.
+"""
 
 
 # ----------------------------------------------------------------------------- main
@@ -192,6 +226,8 @@ def main() -> int:
     ap.add_argument("--push-hf", metavar="REPO_ID", help="upload main release to this PRIVATE HF dataset repo")
     ap.add_argument("--push-hf-eval", metavar="REPO_ID", help="private repo for the eval package "
                                                                "(default: <push-hf>-eval)")
+    ap.add_argument("--push-existing", type=Path, metavar="RELEASE_DIR",
+                    help="verify an already-built release (and its _eval sibling) and upload it; needs --push-hf")
     ap.add_argument("--allow-dirty", action="store_true", help="release even if code paths have uncommitted changes")
     ap.add_argument("--sample", action="store_true", help="package the _sample/ outputs (testing only; requires "
                                                           "--dry-run or --out-root)")
@@ -200,6 +236,16 @@ def main() -> int:
 
     if args.verify:
         return verify(args.verify)
+    if args.push_existing:
+        if not args.push_hf:
+            raise ReleaseError("--push-existing needs --push-hf <repo_id>")
+        main_dir = args.push_existing
+        eval_dir = main_dir.parent / f"{main_dir.name}_eval"
+        if verify(main_dir) or verify(eval_dir):
+            raise ReleaseError("release failed verification; not uploading")
+        push(main_dir, args.push_hf, dry_run=args.dry_run)
+        push(eval_dir, args.push_hf_eval or f"{args.push_hf}-eval", dry_run=args.dry_run)
+        return 0
     if args.sample and not (args.dry_run or args.out_root):
         raise ReleaseError("--sample releases are for testing: use with --dry-run or --out-root")
 
