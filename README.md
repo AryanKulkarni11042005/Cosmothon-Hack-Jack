@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="frontend/public/quasar-logo.jpg" alt="Quasar Logo" width="112" />
+</p>
+
 # Quasar · Hack_Jack (Cosmothon)
 
 **Team:** Aryan Kulkarni · Aditya Chavan · Harshal Bangar · Yash Kasle

@@ -65,6 +65,23 @@ button {
 
 .brand {
   display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.brand-logo {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid rgba(168, 85, 247, 0.42);
+  object-fit: cover;
+  image-rendering: pixelated;
+  background: #000;
+  flex-shrink: 0;
+}
+
+.brand-text {
+  display: flex;
   align-items: baseline;
   gap: 10px;
 }
@@ -406,17 +423,36 @@ button {
   margin: 4vh auto 0;
 }
 
+.chat-empty-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 22px;
+}
+
+.chat-hero-logo {
+  width: 64px;
+  height: 64px;
+  border-radius: 14px;
+  border: 1px solid rgba(168, 85, 247, 0.48);
+  box-shadow: 0 8px 24px rgba(139, 92, 246, 0.18);
+  object-fit: cover;
+  image-rendering: pixelated;
+  background: #000;
+  flex-shrink: 0;
+}
+
 .chat-empty h1 {
   font-family: var(--font-display);
   font-size: 1.85rem;
   font-weight: 600;
   letter-spacing: -0.02em;
-  margin: 0 0 10px;
+  margin: 0 0 6px;
 }
 
 .chat-empty p {
   color: var(--ink-muted);
-  margin: 0 0 22px;
+  margin: 0;
 }
 
 .starter-grid {

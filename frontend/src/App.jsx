@@ -20,8 +20,11 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <span className="brand-title">Quasar</span>
-          <span className="brand-sub">Qwen3.5-2B · Offline Astronomy Guide</span>
+          <img src="/quasar-logo.jpg" alt="Quasar logo" className="brand-logo" />
+          <div className="brand-text">
+            <span className="brand-title">Quasar</span>
+            <span className="brand-sub">Qwen3.5-2B · Offline Astronomy Guide</span>
+          </div>
         </div>
 
         <nav className="nav-tabs" aria-label="Primary views">

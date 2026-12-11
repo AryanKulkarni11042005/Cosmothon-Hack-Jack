@@ -300,11 +300,16 @@ export default function ChatView({ location }) {
         <div className="messages-scroll">
           {messages.length === 0 ? (
             <div className="chat-empty">
-              <h1>Ask anything about the night sky</h1>
-              <p>
-                Answers draw from cleaned astronomy references, deterministic Skyfield calculations,
-                and explicit claim verification.
-              </p>
+              <div className="chat-empty-hero">
+                <img src="/quasar-logo.jpg" alt="Quasar logo" className="chat-hero-logo" />
+                <div>
+                  <h1>Ask anything about the night sky</h1>
+                  <p>
+                    Answers draw from cleaned astronomy references, deterministic Skyfield
+                    calculations, and explicit claim verification.
+                  </p>
+                </div>
+              </div>
               <div className="starter-grid">
                 {STARTERS.map((q) => (
                   <button key={q} className="starter-btn" onClick={() => sendMessage(q)}>
