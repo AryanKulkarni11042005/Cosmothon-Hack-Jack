@@ -34,7 +34,7 @@
 | [`astro-data/`](astro-data/) | Phase 1 corpus acquisition, cleaning, decontamination, and EDA (`DATA_CARD.md`, `EDA_REPORT.md`) |
 | [`tests/`](tests/) | Unit tests covering backend APIs, chat persistence, RAG, tools, SageMaker config, and SFT/eval |
 
-Related docs: [`CONTRACTS.md`](CONTRACTS.md) · [`Plan.md`](Plan.md) · [`DECISIONS.md`](DECISIONS.md) · [`aws/README.md`](aws/README.md) · [`runs.md`](runs.md)
+Related docs: [`CONTRACTS.md`](CONTRACTS.md) · [`BENCHMARKS.md`](BENCHMARKS.md) · [`Plan.md`](Plan.md) · [`DECISIONS.md`](DECISIONS.md) · [`aws/README.md`](aws/README.md) · [`runs.md`](runs.md)
 
 ---
 
@@ -101,6 +101,11 @@ uv run python -m aws.sagemaker_launch --follow
 ---
 
 ## Evaluation, Tests & Linting
+
+Live `Q4_K_M` results on **NVIDIA RTX 2050 (`Vulkan1`)** (see [`BENCHMARKS.md`](BENCHMARKS.md) and [`runs.md`](runs.md) for full details):
+- **SkyBench (`18/18`):** `0.2222` (Base) -> **`0.7222`** (`+FT+RAG+Tools`), **`0.8333` tool-call accuracy**, **`0.2092` hallucination rate**
+- **RAG Recall@5:** **`1.0000`** (`50/50`, 140k chunks, `376.34 MB`)
+- **Speed (`quasar-2b-Q4_K_M.gguf`):** **`84.6 ms`** mean TTFT, **`64.4 tok/s`** mean decode
 
 ```powershell
 # Code quality & unit tests
