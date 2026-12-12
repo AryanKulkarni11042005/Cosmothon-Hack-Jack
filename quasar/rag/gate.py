@@ -18,7 +18,8 @@ import re
 from ..config import RAG_MIN_SCORE
 
 _SMALL_TALK_RE = re.compile(
-    r"^(?:"
+    r"^(?:(?:ok(?:ay)?|cool|nice|great|awesome)\s+)?"
+    r"(?:"
     r"h+i+|h+e+l+o+|hey+|hiya|yo|sup|howdy|greetings|namaste|"
     r"good\s+(?:morning|afternoon|evening|night)|"
     r"thanks?|thank\s+you|thx|ty|cheers|"
@@ -26,16 +27,20 @@ _SMALL_TALK_RE = re.compile(
     r"ok(?:ay)?|cool|nice|great|awesome|got\s+it|"
     r"how\s+are\s+you|how's\s+it\s+going|what'?s\s+up|"
     r"who\s+are\s+you|what\s+are\s+you|what\s+can\s+you\s+do|what\s+is\s+your\s+name|what's\s+your\s+name"
-    r")(?:\s+(?:there|quasar|bot|again|so\s+much|a\s+lot|very\s+much))?$",
+    r")"
+    r"(?:\s+(?:there|quasar|bot|again|so\s+much|a\s+lot|very\s+much))?"
+    r"(?:\s+(?:how\s+are\s+you|how's\s+it\s+going|what'?s\s+up))?$",
     re.IGNORECASE,
 )
 
 
 def is_small_talk(text: str) -> bool:
-    """True for short greetings / thanks / identity questions that need no astronomy passages."""
+    """True for short greetings / thanks / identity questions or punctuation-only inputs needing no passages."""
     t = re.sub(r"[^\w\s']", " ", (text or "").strip().lower())
     t = re.sub(r"\s+", " ", t).strip()
-    return bool(t) and len(t.split()) <= 6 and bool(_SMALL_TALK_RE.match(t))
+    if not t:
+        return True
+    return len(t.split()) <= 7 and bool(_SMALL_TALK_RE.match(t))
 
 
 def relevant_passages(sources: list[dict], min_score: float = RAG_MIN_SCORE) -> list[dict]:

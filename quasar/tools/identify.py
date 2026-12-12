@@ -1,6 +1,8 @@
 """identify tool (Point & Ask): match sky pointing (alt_deg, az_deg) to planets, Moon, stars, and Messier objects."""
 from __future__ import annotations
 
+import math
+
 from ._catalog_data import load_bright_stars, load_deep_sky
 from ._sky import (
     PLANET_TARGETS,
@@ -33,8 +35,12 @@ def identify(
     az_val = az_deg if az_deg is not None else az
     if alt_val is None or az_val is None:
         return {"error": "alt_deg and az_deg are required"}
-    if not (-90.0 <= float(alt_val) <= 90.0):
+    if not math.isfinite(float(alt_val)) or not (-90.0 <= float(alt_val) <= 90.0):
         return {"error": f"alt_deg must be between -90 and 90 (got {alt_val})"}
+    if not math.isfinite(float(az_val)):
+        return {"error": f"az_deg must be a finite number (got {az_val})"}
+    if not math.isfinite(float(radius_deg)) or float(radius_deg) <= 0:
+        return {"error": f"radius_deg must be positive (got {radius_deg})"}
     err = validate_lat_lon(lat, lon)
     if err:
         return {"error": err}
@@ -87,8 +93,10 @@ def identify(
     for row, o_alt, o_az in zip(stars, s_alt.degrees, s_az.degrees):
         if o_alt > -2.0 and (row["name"] or row["mag"] <= 2.5):
             sep = angular_separation_deg(alt_f, az_f, float(o_alt), float(o_az))
+            bayer_con = f"{row['bayer']} {row['con']}".strip() if row.get("bayer") and row.get("con") else (row.get("bayer") or "")
+            star_name = row["name"] or bayer_con or (f"HIP {row['hip']}" if row.get("hip") is not None else f"HYG {row['id']}")
             candidates.append({
-                "name": row["name"] or f"{row['bayer']} {row['con']}".strip(),
+                "name": star_name,
                 "kind": "star",
                 "angular_separation_deg": round(sep, 2),
                 "alt_deg": round(float(o_alt), 2),

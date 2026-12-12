@@ -22,13 +22,31 @@ if ($llamaCmd -and -not $chosenDev) {
     }
 }
 
-function Start-Llama([string[]]$candidates, [string]$port, [string]$alias) {
+function Test-PortFree([int]$Port) {
+    try {
+        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
+        $listener.Start()
+        $listener.Stop()
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Find-FreePort([int]$StartPort, [int[]]$Exclude = @()) {
+    foreach ($p in $StartPort..($StartPort + 20)) {
+        if (($Exclude -notcontains $p) -and (Test-PortFree $p)) { return $p }
+    }
+    return $StartPort
+}
+
+function Start-Llama([string[]]$candidates, [int]$port, [string]$alias) {
     $gguf = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $gguf) {
         Write-Warning "$alias GGUF not found ($($candidates -join ', ')); it will show as offline in the UI."
         return $null
     }
-    $llamaArgs = @("-m", $gguf, "--port", $port, "--alias", $alias, "--jinja", "--reasoning", "off", "-c", "8192")
+    $llamaArgs = @("-m", $gguf, "--port", "$port", "--alias", $alias, "--jinja", "--reasoning", "off", "-c", "8192")
     if ($chosenDev) {
         $llamaArgs += @("--device", $chosenDev, "-ngl", "all")
     } else {
@@ -40,8 +58,12 @@ function Start-Llama([string[]]$candidates, [string]$port, [string]$alias) {
 
 $procs = @()
 if ($llamaCmd) {
-    $procs += Start-Llama @("data\models\gguf\quasar-2b-Q4_K_M.gguf", "data\models\gguf\Qwen3.5-2B-Q4_K_M.gguf") "8080" "quasar-2b"
-    $procs += Start-Llama @("data\models\quasar-mini\v1\gguf\quasar-mini-0.8b-v1.Q4_K_M.gguf", "data\models\quasar-mini\v1\gguf\quasar-mini-0.8b-v1.Q8_0.gguf") "8081" "quasar-mini-0.8b"
+    $port2b = if ($env:QUASAR_LLAMA_PORT) { [int]$env:QUASAR_LLAMA_PORT } else { Find-FreePort 8080 }
+    $portMini = if ($env:QUASAR_MINI_LLAMA_PORT) { [int]$env:QUASAR_MINI_LLAMA_PORT } else { Find-FreePort 8081 @($port2b) }
+    $env:QUASAR_LLM_URL = "http://127.0.0.1:$port2b/v1"
+    $env:QUASAR_MINI_LLM_URL = "http://127.0.0.1:$portMini/v1"
+    $procs += Start-Llama @("data\models\gguf\quasar-2b-Q4_K_M.gguf", "data\models\gguf\Qwen3.5-2B-Q4_K_M.gguf") $port2b "quasar-2b"
+    $procs += Start-Llama @("data\models\quasar-mini\v1\gguf\quasar-mini-0.8b-v1.Q4_K_M.gguf", "data\models\quasar-mini\v1\gguf\quasar-mini-0.8b-v1.Q8_0.gguf") $portMini "quasar-mini-0.8b"
 } else {
     Write-Warning "llama-server not found; starting FastAPI in tool/RAG fallback mode."
 }

@@ -19,9 +19,26 @@ _FILLER_PREFIX = (
 )
 
 
+_THINK_RE = re.compile(r"<think>.*?</think>\s*", re.DOTALL)
+_CITE_RE = re.compile(r"\[\d+\]")
+_OL_PREFIX_RE = re.compile(r"^\d+\.\s+")
+
+
+def _strip_think(text: str) -> str:
+    return _THINK_RE.sub("", text or "").strip()
+
+
+def _canon_num(s: str) -> str:
+    try:
+        v = float(s)
+        return str(int(v)) if v.is_integer() else f"{v:g}"
+    except ValueError:
+        return s
+
+
 def extract_choice_letters(text: str, valid_keys: set[str]) -> str | None:
     """Extract single/multi MCQ letters (e.g. 'B' or 'AC') from model output."""
-    t = (text or "").strip()
+    t = _strip_think(text)
     m = re.search(
         r"(?i)(?:answers?|choices?|options?)\s*(?:are|is|:)?\s*\(?([A-E](?:\s*(?:,|and|&)\s*[A-E]|\s*[A-E])*)\)?",
         t,
@@ -38,7 +55,7 @@ def extract_choice_letters(text: str, valid_keys: set[str]) -> str | None:
 
 
 def extract_bool(text: str) -> bool | None:
-    t = (text or "").strip().lower()
+    t = _strip_think(text).lower()
     if re.search(r"\b(true|yes|correct)\b", t[:60]):
         return True
     if re.search(r"\b(false|no|incorrect)\b", t[:60]):
@@ -48,10 +65,10 @@ def extract_bool(text: str) -> bool | None:
 
 def split_claims(answer: str) -> list[str]:
     """Split an assistant answer into factual sentences/claims, dropping tool XML and conversational filler."""
-    cleaned = re.sub(r"<tool_call>.*?</tool_call>", " ", answer or "", flags=re.DOTALL)
+    cleaned = re.sub(r"<tool_call>.*?</tool_call>", " ", _strip_think(answer), flags=re.DOTALL)
     claims: list[str] = []
     for seg in _SENT_SPLIT.split(cleaned):
-        s = seg.strip(" -*\t\r\n")
+        s = _OL_PREFIX_RE.sub("", seg.strip(" -*\t\r\n"))
         if len(s.split()) < 4:
             continue
         low = s.lower()
@@ -66,13 +83,13 @@ def verify_claims_against_evidence(answer: str, evidence_texts: list[str]) -> li
     claims = split_claims(answer)
     ev_joined = " ".join(evidence_texts).lower()
     ev_words = set(_WORD_RE.findall(ev_joined)) - _STOPWORDS
-    ev_nums = set(_NUMBER_RE.findall(ev_joined))
+    ev_nums = {_canon_num(n) for n in _NUMBER_RE.findall(ev_joined)}
 
     results: list[dict] = []
     for c in claims:
-        c_low = c.lower()
-        c_words = set(_WORD_RE.findall(c_low)) - _STOPWORDS
-        c_nums = set(_NUMBER_RE.findall(c_low))
+        c_no_cite = _CITE_RE.sub("", c).lower()
+        c_words = set(_WORD_RE.findall(c_no_cite)) - _STOPWORDS
+        c_nums = {_canon_num(n) for n in _NUMBER_RE.findall(c_no_cite)}
 
         nums_ok = all(n in ev_nums for n in c_nums) if c_nums else True
         overlap = len(c_words & ev_words) / max(len(c_words), 1)

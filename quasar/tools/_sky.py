@@ -58,9 +58,9 @@ def format_utc(dt: datetime) -> str:
 
 
 def validate_lat_lon(lat: float, lon: float) -> str | None:
-    if not (-90.0 <= float(lat) <= 90.0):
+    if not (math.isfinite(float(lat)) and -90.0 <= float(lat) <= 90.0):
         return f"lat must be between -90 and 90 (got {lat})"
-    if not (-180.0 <= float(lon) <= 180.0):
+    if not (math.isfinite(float(lon)) and -180.0 <= float(lon) <= 180.0):
         return f"lon must be between -180 and 180 (got {lon})"
     return None
 

@@ -14,12 +14,23 @@ def scope_calc(
     crop_factor: float = 1.0,
 ) -> dict:
     """Compute focal ratio, Dawes limit, limiting magnitude, magnification, TFOV, exit pupil, and 500-rule time."""
+    for name, val in (
+        ("aperture_mm", aperture_mm),
+        ("focal_length_mm", focal_length_mm),
+        ("eyepiece_afov_deg", eyepiece_afov_deg),
+        ("barlow", barlow),
+        ("crop_factor", crop_factor),
+    ):
+        if not math.isfinite(float(val)):
+            return {"error": f"{name} must be a finite number"}
     if aperture_mm <= 0 or focal_length_mm <= 0:
         return {"error": "aperture_mm and focal_length_mm must be positive numbers"}
     if barlow <= 0 or crop_factor <= 0:
         return {"error": "barlow and crop_factor must be positive numbers"}
-    if eyepiece_mm is not None and eyepiece_mm <= 0:
+    if eyepiece_mm is not None and (not math.isfinite(float(eyepiece_mm)) or eyepiece_mm <= 0):
         return {"error": "eyepiece_mm must be positive"}
+    if sensor_focal_mm is not None and (not math.isfinite(float(sensor_focal_mm)) or sensor_focal_mm <= 0):
+        return {"error": "sensor_focal_mm must be positive"}
     if eyepiece_afov_deg <= 0:
         return {"error": "eyepiece_afov_deg must be positive"}
 

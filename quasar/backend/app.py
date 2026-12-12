@@ -31,6 +31,7 @@ from ..rag.gate import is_small_talk, relevant_passages
 from ..rag.retriever import Retriever
 from ..tools import catalog, execute_tool, identify
 from .chat_store import ChatStore
+from .dates import fix_sky_datetime
 from .llm_client import LLMClient
 from .schemas import (
     ChatPatchRequest,
@@ -43,6 +44,7 @@ from .schemas import (
 
 log = logging.getLogger("quasar.backend")
 _RAW_TOOL_CALL_RE = re.compile(r"<tool_call>.*?</tool_call>", re.DOTALL)
+_RAW_THINK_RE = re.compile(r"<think>.*?</think>\s*", re.DOTALL)
 
 SYSTEM_PROMPT = SYSTEM_PROMPT_V1  # the fixed prompt both models were trained with (quasar/contract.py)
 
@@ -284,7 +286,12 @@ def create_app(
             return {"identification": ident, "catalog": cat_info, "explanation": msg, "sources": sources}
 
         explanation = None
-        if await app.state.llm.is_reachable():
+        ident_llm = None
+        for cand in (app.state.llm, *app.state.llms.values()):
+            if await cand.is_reachable():
+                ident_llm = cand
+                break
+        if ident_llm is not None:
             try:
                 ctx_text = format_context_passages(sources[:2])
                 prompt = (
@@ -293,12 +300,12 @@ def create_app(
                     f"Catalog details:\n{json.dumps(cat_info)}\n"
                     "\nGive a warm, beginner-friendly 2-3 sentence explanation of what this object is and what to notice."
                 )
-                res = await app.state.llm.complete_with_tools(
+                res = await ident_llm.complete_with_tools(
                     [{"role": "system", "content": SYSTEM_PROMPT + ctx_text}, {"role": "user", "content": prompt}],
                     use_tools=False,
                     max_tokens=220,
                 )
-                explanation = res["content"]
+                explanation = _RAW_THINK_RE.sub("", res["content"] or "").strip() or None
             except httpx.HTTPError:
                 explanation = None
 
@@ -390,6 +397,12 @@ def create_app(
                             fresh_tcs: list[dict[str, Any]] = []
                             for tc in round_calls:
                                 tc["arguments"] = _clean_args(tc.get("arguments"))
+                                if tc["name"] == "sky_now":
+                                    tc["arguments"], date_note = fix_sky_datetime(
+                                        tc["arguments"], user_query, datetime.fromisoformat(now_iso)
+                                    )
+                                    if date_note:
+                                        log.info("sky_now %s", date_note)
                                 key = (tc["name"], json.dumps(tc["arguments"], sort_keys=True))
                                 if key in seen_calls:
                                     continue
@@ -456,6 +469,12 @@ def create_app(
                                 fresh_tcs = []
                                 for tc in turn["tool_calls"]:
                                     tc["arguments"] = _clean_args(tc.get("arguments"))
+                                    if tc["name"] == "sky_now":
+                                        tc["arguments"], date_note = fix_sky_datetime(
+                                            tc["arguments"], user_query, datetime.fromisoformat(now_iso)
+                                        )
+                                        if date_note:
+                                            log.info("sky_now %s", date_note)
                                     key = (tc["name"], json.dumps(tc["arguments"], sort_keys=True))
                                     if key in seen_calls:
                                         continue
@@ -514,7 +533,7 @@ def create_app(
                         yield _sse("token", {"text": chunk})
                         await asyncio.sleep(0.005)
 
-                full_answer = _RAW_TOOL_CALL_RE.sub("", "".join(answer_chunks)).strip()
+                full_answer = _RAW_THINK_RE.sub("", _RAW_TOOL_CALL_RE.sub("", "".join(answer_chunks))).strip()
                 if not full_answer:
                     # Was a fixed "I checked the astronomy catalog..." sentence, shown even when no catalog lookup ran.
                     full_answer = NO_ANSWER_TEXT
@@ -536,10 +555,16 @@ def create_app(
                     prior_msgs = existing["messages"] if existing else []
                     # Keep rich evidence metadata from earlier turns when available.
                     history_msgs: list[dict[str, Any]] = []
-                    for idx, m in enumerate(req.messages):
+                    non_sys_idx = 0
+                    for m in req.messages:
                         if m.role == "system":
                             continue
-                        prev = prior_msgs[idx] if idx < len(prior_msgs) and prior_msgs[idx].get("role") == m.role else {}
+                        prev = (
+                            prior_msgs[non_sys_idx]
+                            if non_sys_idx < len(prior_msgs) and prior_msgs[non_sys_idx].get("role") == m.role
+                            else {}
+                        )
+                        non_sys_idx += 1
                         rec_msg: dict[str, Any] = {"role": m.role, "content": m.content}
                         if prev.get("sources"):
                             rec_msg["sources"] = prev["sources"]

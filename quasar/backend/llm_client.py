@@ -104,7 +104,7 @@ class LLMClient:
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": 16,  # enough for "<tool_call>\n<function=sky_now>"
+            "max_tokens": 24,  # enough for optional "<think>\n\n</think>\n\n<tool_call>\n<function=scope_calc>"
             "stream": False,
             "tools": CHAT_TOOLS,
             "tool_choice": "auto",
@@ -116,7 +116,7 @@ class LLMClient:
             msg = resp.json()["choices"][0]["message"]
         if msg.get("tool_calls"):
             return (msg["tool_calls"][0].get("function") or {}).get("name") or ""
-        content = (msg.get("content") or "").lstrip()
+        content = re.sub(r"^\s*<think>.*?</think>\s*", "", msg.get("content") or "", flags=re.DOTALL).lstrip()
         if content.startswith("<tool_call>"):
             m = re.search(r"<function=([\w_]+)", content)
             return m.group(1) if m else ""
@@ -191,7 +191,7 @@ class LLMClient:
         tool_calls_by_idx: dict[int, dict[str, Any]] = {}
         content_parts: list[str] = []
         xml_buf = ""
-        in_xml_tag = False
+        suppress_tag: str | None = None
 
         async with (
             httpx.AsyncClient(timeout=120.0) as client,
@@ -227,22 +227,41 @@ class LLMClient:
                 if not text:
                     continue
                 content_parts.append(text)
-                if in_xml_tag:
-                    xml_buf += text
-                    if "</tool_call>" in xml_buf:
-                        in_xml_tag = False
-                    continue
+                xml_buf += text
 
-                if "<" in text:
-                    idx = text.find("<")
-                    before, after = text[:idx], text[idx:]
-                    if before:
-                        yield {"type": "token", "text": before}
-                    if "<tool_call>".startswith(after) or after.startswith("<tool_call>"):
-                        xml_buf = after
-                        in_xml_tag = True
+                while xml_buf:
+                    if suppress_tag is not None:
+                        close_tag = "</tool_call>" if suppress_tag == "<tool_call>" else "</think>"
+                        end_idx = xml_buf.find(close_tag)
+                        if end_idx == -1:
+                            break
+                        xml_buf = xml_buf[end_idx + len(close_tag) :]
+                        if suppress_tag == "<think>":
+                            xml_buf = xml_buf.lstrip("\r\n")
+                        suppress_tag = None
                         continue
-                yield {"type": "token", "text": text}
+
+                    lt_idx = xml_buf.find("<")
+                    if lt_idx == -1:
+                        yield {"type": "token", "text": xml_buf}
+                        xml_buf = ""
+                        break
+                    if lt_idx > 0:
+                        yield {"type": "token", "text": xml_buf[:lt_idx]}
+                        xml_buf = xml_buf[lt_idx:]
+
+                    if xml_buf.startswith("<tool_call>"):
+                        suppress_tag = "<tool_call>"
+                    elif xml_buf.startswith("<think>"):
+                        suppress_tag = "<think>"
+                    elif "<tool_call>".startswith(xml_buf) or "<think>".startswith(xml_buf):
+                        break
+                    else:
+                        yield {"type": "token", "text": xml_buf[:1]}
+                        xml_buf = xml_buf[1:]
+
+        if xml_buf and suppress_tag is None:
+            yield {"type": "token", "text": xml_buf}
 
         calls: list[dict[str, Any]] = []
         for idx in sorted(tool_calls_by_idx):
