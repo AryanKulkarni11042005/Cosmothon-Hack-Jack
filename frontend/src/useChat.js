@@ -159,7 +159,7 @@ export default function useChat({ location, model }) {
     abortRef.current?.abort();
   }, []);
 
-  async function runTurn(history) {
+  async function runTurn(history, { forceWeb = false } = {}) {
     const assistantIdx = history.length;
     liveStartIdxRef.current = Math.min(liveStartIdxRef.current, Math.max(0, history.length - 1));
     const controller = new AbortController();
@@ -168,8 +168,11 @@ export default function useChat({ location, model }) {
     const patch = (fn) => setMessages((prev) => prev.map((m, i) => (i === assistantIdx ? fn(m) : m)));
 
     setStreaming(true);
-    setStatusText("Starting");
-    setMessages([...history, { role: "assistant", content: "", sources: [], toolCalls: [], claims: [] }]);
+    setStatusText(forceWeb ? "Searching live web..." : "Starting");
+    setMessages([
+      ...history,
+      { role: "assistant", content: "", sources: [], toolCalls: [], claims: [], offerWebSearch: false, usedWeb: forceWeb },
+    ]);
 
     try {
       await streamChat(
@@ -178,8 +181,9 @@ export default function useChat({ location, model }) {
           location,
           model,
           local_time: localIsoNow(),
-          use_rag: useRag,
-          use_tools: useTools,
+          use_rag: forceWeb ? false : useRag,
+          use_tools: forceWeb ? false : useTools,
+          use_web: forceWeb,
           chat_id: activeChatId || "new",
         },
         {
@@ -194,6 +198,8 @@ export default function useChat({ location, model }) {
               sources: d.sources || m.sources,
               toolCalls: d.tool_calls || m.toolCalls,
               claims: d.claims || [],
+              offerWebSearch: Boolean(d.offer_web_search),
+              usedWeb: forceWeb || m.usedWeb,
             }));
             setStatusText("");
             if (d.chat_id) {
@@ -235,6 +241,13 @@ export default function useChat({ location, model }) {
     await runTurn(trimmed);
   }
 
+  async function searchWeb(assistantIdx) {
+    if (streaming || assistantIdx <= 0) return;
+    const history = messages.slice(0, assistantIdx);
+    if (!history.length || history[history.length - 1]?.role !== "user") return;
+    await runTurn(history, { forceWeb: true });
+  }
+
   return {
     chats,
     loadingChats,
@@ -257,6 +270,7 @@ export default function useChat({ location, model }) {
     removeChat,
     send,
     regenerate,
+    searchWeb,
     stop,
   };
 }

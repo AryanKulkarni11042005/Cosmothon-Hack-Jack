@@ -5,6 +5,27 @@ import os
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_dotenv(path: Path) -> None:
+    """Load simple KEY=VALUE pairs from repo `.env` without overriding real env vars."""
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        key, val = line.split("=", 1)
+        key, val = key.strip(), val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            val = val[1:-1]
+        if key:
+            os.environ.setdefault(key, val)
+
+
+_load_dotenv(REPO_ROOT / ".env")
 ASTRO_DATA_DIR = REPO_ROOT / "astro-data"
 DATA_V1_DIR = Path(os.getenv("QUASAR_DATA_V1_DIR", ASTRO_DATA_DIR / "data" / "v1" / "data"))
 EVAL_V1_DIR = Path(os.getenv("QUASAR_EVAL_V1_DIR", ASTRO_DATA_DIR / "data" / "v1_eval"))
@@ -35,6 +56,12 @@ LLM_BASE_URL = os.getenv("QUASAR_LLM_URL", "http://127.0.0.1:8080/v1")
 LLM_API_KEY = os.getenv("QUASAR_LLM_API_KEY", "not-needed")
 # Passages per answer: sft_v1 trained both models with k = 3 (CONTRACTS.md section 3).
 RAG_K = int(os.getenv("QUASAR_RAG_K", "3"))
+
+# Optional live web search via Tavily (online-only freshness & RAG-miss fallback)
+TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "").strip()
+TAVILY_API_URL = os.getenv("QUASAR_TAVILY_URL", "https://api.tavily.com/search")
+TAVILY_TIMEOUT_S = float(os.getenv("QUASAR_TAVILY_TIMEOUT_S", "12.0"))
+TAVILY_MAX_RESULTS = int(os.getenv("QUASAR_TAVILY_MAX_RESULTS", str(RAG_K)))
 
 # Chat models the UI can switch between. Each runs in its own llama-server (same flags, different port).
 # Both were fine-tuned on the same sft_v1 data, prompt format and tools_v1, so the backend treats them identically.

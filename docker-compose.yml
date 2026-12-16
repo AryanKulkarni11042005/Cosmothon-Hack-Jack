@@ -50,6 +50,7 @@ services:
     environment:
       - QUASAR_LLM_URL=http://llama-server:8080/v1
       - QUASAR_MODEL_NAME=quasar-2b
+      - TAVILY_API_KEY=${TAVILY_API_KEY:-}
       - QUASAR_MINI_LLM_URL=http://llama-server-mini:8081/v1
     depends_on:
       - llama-server

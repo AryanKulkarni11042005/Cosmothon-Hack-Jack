@@ -349,3 +349,194 @@ def test_model_switch_routes_to_the_chosen_llm_and_uses_the_training_prompt(tmp_
     ask(None)
     assert big.seen_messages  # no model given -> default (2B)
     assert "Unknown model" in ask("70b")
+
+
+def test_tavily_web_search_triggers_merges_and_guards(tmp_path: Path):
+    import asyncio
+    from unittest.mock import patch
+
+    from quasar.rag.web import TavilyClient, classify_confidence, is_abstention
+
+    assert is_abstention("I'm not sure. The information I have here doesn't cover that.")
+    assert is_abstention("I'm not sure. The catalog doesn't have reliable information about that.")
+    assert not is_abstention("Mars looks red because of iron oxide on its surface.")
+
+    assert classify_confidence("nasa.gov", "NASA Artemis II", 0.7) == "high"
+    assert classify_confidence("facebook.com", "Moon and Saturn post", 0.95) == "low"
+    assert classify_confidence("sachitheseer.com", "Star alignment", 0.9) == "low"
+    assert classify_confidence("tldrdailynews.com", "December skywatch", 0.65) == "medium"
+
+    class _FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "answer": "On December 17, 2026, the Moon passes near Saturn in the evening sky.",
+                "results": [
+                    {
+                        "title": "Moon & Saturn FB Post",
+                        "url": "https://www.facebook.com/groups/astro/123",
+                        "content": "Saw a post about Moon and Saturn alignment!",
+                        "score": 0.99,
+                    },
+                    {
+                        "title": "December 2026 Sky Guide",
+                        "url": "https://www.timeanddate.com/astronomy/december-2026",
+                        "content": "Saturn and the waxing Moon appear close together after sunset.",
+                        "score": 0.91,
+                    },
+                    {
+                        "title": "Skywatching Roundup",
+                        "url": "https://tldrdailynews.com/sky",
+                        "content": "Several evening highlights appear mid-December.",
+                        "score": 0.72,
+                    },
+                ],
+            }
+
+    class _FakeAsyncClient:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None):
+            assert "exclude_domains" not in json
+            assert json["search_depth"] == "basic"
+            assert json["include_answer"] == "basic"
+            return _FakeResp()
+
+    with patch("quasar.rag.web.httpx.AsyncClient", _FakeAsyncClient):
+        hits = asyncio.run(TavilyClient(api_key="tvly-test").search("star alignment astronomy December 17, 2026", max_results=3))
+    assert [h["confidence"] for h in hits] == ["high", "medium", "low"]
+    assert [h["domain"] for h in hits] == ["timeanddate.com", "tldrdailynews.com", "facebook.com"]
+    assert "Moon passes near Saturn" in hits[0]["text"]
+    assert TavilyClient(api_key="").is_configured is False
+
+    class _FakeWeb:
+        is_configured = True
+
+        def __init__(self):
+            self.queries: list[str] = []
+
+        async def search(self, query: str, *, max_results: int = 3):
+            self.queries.append(query)
+            return [
+                {
+                    "chunk_id": "tavily:0",
+                    "source": "web",
+                    "domain": "nasa.gov",
+                    "title": "Artemis II Update",
+                    "url": "https://www.nasa.gov/artemis-ii",
+                    "text": "Artemis II is scheduled for crewed lunar flyby.",
+                    "score": 0.91,
+                    "confidence": "high",
+                    "retrieval": "tavily",
+                },
+                {
+                    "chunk_id": "tavily:1",
+                    "source": "web",
+                    "domain": "facebook.com",
+                    "title": "Space Fans Post",
+                    "url": "https://facebook.com/post/1",
+                    "text": "Excited for Artemis II lunar flyby.",
+                    "score": 0.85,
+                    "confidence": "low",
+                    "retrieval": "tavily",
+                },
+            ]
+
+    class _AbstainThenWebLLM(_MockLLM):
+        async def complete_with_tools(self, messages, *, use_tools=True, temperature=0.2, max_tokens=512):
+            self.seen_messages.append(messages)
+            sys_c = messages[0]["content"]
+            if "(web: Artemis II Update)" in sys_c:
+                return {"content": "Artemis II is scheduled for a crewed lunar flyby [1].", "tool_calls": []}
+            return {"content": "I'm not sure. The information I have here doesn't cover that.", "tool_calls": []}
+
+        async def stream_chat(self, messages, *, temperature=0.3, max_tokens=700):
+            self.seen_messages.append(messages)
+            sys_c = messages[0]["content"]
+            if "(web: Artemis II Update)" in sys_c:
+                yield "Artemis II is scheduled for a crewed lunar flyby [1]."
+            else:
+                yield "I'm not sure. The information I have here doesn't cover that."
+
+    class _FakeRetriever:
+        n_chunks = 3
+        mode = "hybrid"
+
+        def retrieve(self, q, k=3):
+            return [{"source": "orbit", "title": "Unrelated", "text": "Weak match.", "score": 0.55}]
+
+    web = _FakeWeb()
+    llm = _AbstainThenWebLLM()
+    app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=llm, web_client=web, chat_db_path=tmp_path / "chats.db")
+    app.state.retriever = _FakeRetriever()
+    client = TestClient(app)
+
+    assert client.get("/api/health").json()["web_available"] is True
+
+    def send(text: str, *, use_web: bool = False):
+        with client.stream(
+            "POST",
+            "/api/chat",
+            json={"messages": [{"role": "user", "content": text}], "use_rag": not use_web, "use_tools": not use_web, "use_web": use_web},
+        ) as resp:
+            assert resp.status_code == 200
+            return resp.read().decode("utf-8")
+
+    # 1. Normal turn stays offline even on out-of-corpus query -> abstains and offers web search
+    body_offline = send("What is the latest Artemis II launch update?", use_web=False)
+    assert web.queries == []
+    done_offline = json.loads([line for line in body_offline.splitlines() if line.startswith("data: ")][-1][6:])
+    assert done_offline["offer_web_search"] is True
+
+    # 2. Small talk never offers web search
+    body_hi = send("Hi", use_web=False)
+    done_hi = json.loads([line for line in body_hi.splitlines() if line.startswith("data: ")][-1][6:])
+    assert done_hi["offer_web_search"] is False
+
+    # 3. User clicks "Want to look on the internet for your answer?" (use_web=True) -> calls Tavily, preserves low-conf source
+    body_web = send("What is the latest Artemis II launch update?", use_web=True)
+    assert len(web.queries) == 1
+    assert "event: status" in body_web and "Searching live web..." in body_web
+    done_web = json.loads([line for line in body_web.splitlines() if line.startswith("data: ")][-1][6:])
+    assert done_web["offer_web_search"] is False
+    assert [s["confidence"] for s in done_web["sources"]] == ["high", "low"]
+    assert done_web["claims"] and done_web["claims"][0]["badge"] == "verified"
+
+    # 4. Prior abstention turns in history are stripped before calling the LLM so they don't anchor web/RAG answers
+    prior_seen = len(llm.seen_messages)
+    with client.stream(
+        "POST",
+        "/api/chat",
+        json={
+            "messages": [
+                {"role": "user", "content": "What is M999?"},
+                {"role": "assistant", "content": "I'm not sure. The catalog doesn't have reliable information about that, so I can't answer it reliably."},
+                {"role": "user", "content": "Tell me about Orion"},
+                {"role": "assistant", "content": "Orion is a prominent winter constellation."},
+                {"role": "user", "content": "What is the latest Artemis II launch update?"},
+                {"role": "assistant", "content": "I'm not sure. The catalog doesn't have reliable information about that, so I can't answer it reliably."},
+                {"role": "user", "content": "What is the latest Artemis II launch update?"},
+            ],
+            "use_rag": False,
+            "use_tools": False,
+            "use_web": True,
+        },
+    ) as resp:
+        assert resp.status_code == 200
+        resp.read()
+    sent_to_llm = llm.seen_messages[prior_seen]
+    assert [m["content"] for m in sent_to_llm[1:]] == [
+        "Tell me about Orion",
+        "Orion is a prominent winter constellation.",
+        "What is the latest Artemis II launch update?",
+    ]
+

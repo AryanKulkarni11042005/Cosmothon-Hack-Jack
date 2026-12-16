@@ -106,6 +106,7 @@ export default function App() {
                   models={models}
                   model={model}
                   onChooseModel={chooseModel}
+                  webAvailable={Boolean(health?.web_available)}
                 />
               ) : (
                 <PointAndAsk

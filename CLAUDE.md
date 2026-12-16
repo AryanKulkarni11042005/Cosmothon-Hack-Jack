@@ -4,7 +4,7 @@ Context for Claude Code. Read this, `Plan.md`, `DECISIONS.md` and `astro-data/DA
 
 ## Project in one paragraph
 Quasar is an offline astronomy assistant for beginners (planets, stars, missions, tonight's sky, telescopes,
-astrophotography) built for a hackathon. Architecture: a small fine-tuned Qwen3.5 model + RAG over our cleaned
+astrophotography). Architecture: a small fine-tuned Qwen3.5 model + RAG over our cleaned
 corpus (FAISS) + deterministic tools (Skyfield). Retrieval handles facts, tools handle anything computed,
 fine-tuning teaches behaviour (beginner-friendly answers, when to call a tool, when to say "I don't know").
 We train TWO sizes on IDENTICAL data and settings so the only variable is model size:

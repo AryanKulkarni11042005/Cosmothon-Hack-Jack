@@ -10,7 +10,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from quasar.backend.app import create_app
-from quasar.backend.dates import fix_sky_datetime, resolve_day
+from quasar.backend.dates import (
+    fix_sky_datetime,
+    is_sky_now_query,
+    resolve_day,
+    target_sky_datetime,
+)
 from quasar.backend.llm_client import LLMClient
 from quasar.eval.metrics import (
     extract_bool,
@@ -160,4 +165,121 @@ def test_backend_history_keeps_evidence_when_system_message_included(tmp_path: P
     assert r2.status_code == 200
     saved = c.get(f"/api/chats/{chat_id}").json()
     assert saved["messages"][1]["claims"][0]["badge"] == "verified"
+
+
+def test_live_sky_date_query_drops_stale_rag_and_runs_sky_now(tmp_path: Path):
+    now = datetime(2026, 12, 16, 18, 35, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    assert is_sky_now_query("what planets are visible tomorrow?", now.date()) is True
+    assert is_sky_now_query("Which stars are up tonight?", now.date()) is True
+    assert is_sky_now_query("what will be tomorrow's star alignment?", now.date()) is False
+    assert is_sky_now_query("Why is Mars red?", now.date()) is False
+    assert is_sky_now_query("What was the January 20 planetary alignment in 2025?", now.date()) is False
+    assert is_sky_now_query("Any aurora forecast tonight?", now.date()) is False
+    assert target_sky_datetime("what planets are visible tomorrow?", now) == "2026-12-17T21:00:00+05:30"
+
+    class _StaleNewsRetriever:
+        n_chunks = 1
+        mode = "hybrid"
+
+        def retrieve(self, q, k=3):
+            return [{
+                "source": "orbit",
+                "title": "Planetary Alignment",
+                "text": "Tomorrow, January 20, Mercury, Venus, Mars, Jupiter, and Saturn will line up.",
+                "score": 0.86,
+            }]
+
+    class _MissedProbeLLM:
+        model = "quasar-2b-mock"
+
+        def __init__(self):
+            self.seen_final_msgs = []
+
+        async def is_reachable(self) -> bool:
+            return True
+
+        async def probe_tool(self, messages, *, temperature=0.2):
+            return None  # simulates 2B failing to emit <tool_call> on unusual phrasing
+
+        async def stream_turn(self, messages, *, use_tools=True, send_schemas=True, temperature=0.25, max_tokens=700):
+            self.seen_final_msgs.append(messages)
+            yield {"type": "token", "text": "Tomorrow evening from Pune, Saturn and Jupiter are visible."}
+
+        async def complete_with_tools(self, messages, *, use_tools=True, temperature=0.2, max_tokens=512):
+            self.seen_final_msgs.append(messages)
+            return {"content": "On December 17, 2026, no major alignment is active [1].", "tool_calls": []}
+
+    class _FakeWeb:
+        is_configured = True
+
+        def __init__(self):
+            self.queries: list[str] = []
+
+        async def search(self, query: str, *, max_results: int = 3):
+            self.queries.append(query)
+            return [{
+                "chunk_id": "tavily:0",
+                "source": "web",
+                "domain": "timeanddate.com",
+                "title": "December 2026 Night Sky",
+                "url": "https://www.timeanddate.com/astronomy/night/",
+                "text": "On December 17, 2026, Jupiter and Saturn appear in the evening sky.",
+                "score": 0.92,
+                "retrieval": "tavily",
+            }]
+
+    llm = _MissedProbeLLM()
+    web = _FakeWeb()
+    app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=llm, web_client=web, chat_db_path=tmp_path / "chats.db")
+    app.state.retriever = _StaleNewsRetriever()
+    c = TestClient(app)
+
+    # 1. Sky visibility question ("what planets are visible tomorrow?") -> drops stale RAG, runs sky_now
+    with c.stream(
+        "POST",
+        "/api/chat",
+        json={
+            "messages": [{"role": "user", "content": "what planets are visible tomorrow?"}],
+            "location": {"lat": 18.5204, "lon": 73.8567, "name": "Pune"},
+            "local_time": "2026-12-16T18:35:00+05:30",
+            "use_rag": True,
+            "use_tools": True,
+            "use_web": False,
+        },
+    ) as resp:
+        assert resp.status_code == 200
+        body = resp.read().decode("utf-8")
+
+    done_line = [line for line in body.splitlines() if line.startswith("data: ")][-1]
+    done = json.loads(done_line[6:])
+    assert done["sources"] == []  # stale Jan 20 passage dropped
+    assert web.queries == []
+    assert len(done["tool_calls"]) == 1
+    assert done["tool_calls"][0]["tool"] == "sky_now"
+    assert done["tool_calls"][0]["args"]["datetime"] == "2026-12-17T21:00:00+05:30"
+    sys_msg = llm.seen_final_msgs[-1][0]["content"]
+    assert "Tomorrow, January 20" not in sys_msg
+    assert "(tool: sky_now)" in sys_msg
+
+    # 2. Sky event question with explicit user web click (use_web=True) -> calls Tavily with explicit date & skips stale RAG
+    with c.stream(
+        "POST",
+        "/api/chat",
+        json={
+            "messages": [{"role": "user", "content": "what will be tomorrow's star alignment?"}],
+            "location": {"lat": 18.5204, "lon": 73.8567, "name": "Pune"},
+            "local_time": "2026-12-16T18:35:00+05:30",
+            "use_rag": False,
+            "use_tools": False,
+            "use_web": True,
+        },
+    ) as resp2:
+        assert resp2.status_code == 200
+        body2 = resp2.read().decode("utf-8")
+
+    done2 = json.loads([line for line in body2.splitlines() if line.startswith("data: ")][-1][6:])
+    assert web.queries == ["what will be tomorrow's star alignment? astronomy December 17, 2026"]
+    assert [s["source"] for s in done2["sources"]] == ["web"]
+    assert "Tomorrow, January 20" not in llm.seen_final_msgs[-1][0]["content"]
+
 

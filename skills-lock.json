@@ -105,6 +105,13 @@
       "source": "emilkowalski/skills",
       "sourceType": "github"
     },
+    "pptx": {
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "computedHash": "e3c37c284de3a271a7e135d0cea5ead7cfaf002b83719d72e958963ccc5dd52f",
+      "skillPath": "skills/pptx/SKILL.md",
+      "source": "anthropics/skills",
+      "sourceType": "github"
+    },
     "remove-animations": {
       "commit": "8191efe18fc813cc77854c0b7dc10960d18130fa",
       "computedHash": "70ed2b51a6adedbeed2c89bbf6c02302b968e07a238369e0baf442eba3282a6e",

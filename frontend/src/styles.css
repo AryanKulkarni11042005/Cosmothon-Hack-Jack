@@ -899,9 +899,51 @@ a.source-title:hover {
   text-decoration: underline;
 }
 
+.source-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .source-meta {
   font-size: 0.72rem;
   color: var(--dim);
+}
+
+.source-conf {
+  font-size: 0.68rem;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--line-2);
+  color: var(--muted);
+}
+
+.source-conf.high {
+  color: var(--ok);
+  border-color: rgba(94, 224, 138, 0.35);
+}
+
+.source-conf.low {
+  color: var(--warn);
+  border-color: rgba(255, 212, 71, 0.35);
+}
+
+.web-offer-link {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 0;
+  background: none;
+  border: none;
+  color: var(--dim);
+  font-size: 0.82rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.web-offer-link:hover {
+  color: var(--muted);
 }
 
 .claims {

@@ -16,7 +16,27 @@ const STARTERS = [
 
 const EASE = [0.23, 1, 0.32, 1];
 
-const SOURCE_NAMES = { wikipedia: "Wikipedia", nasa: "NASA", arxiv: "arXiv", orbit: "Web article (ORBIT)" };
+const SOURCE_NAMES = {
+  wikipedia: "Wikipedia",
+  nasa: "NASA",
+  arxiv: "arXiv",
+  orbit: "Web article (ORBIT)",
+  web: "Live web",
+};
+
+const CONFIDENCE_LABELS = {
+  high: "High confidence",
+  medium: "Medium confidence",
+  low: "Low confidence",
+};
+
+const ABSTENTION_RE =
+  /i(?:'m|\s+am)\s+not\s+sure|i\s+do(?:n't|\s+not)\s+know|doesn't\s+cover\s+that|doesn't\s+have\s+(?:reliable\s+)?information|can't\s+answer\s+(?:it\s+)?reliably|cannot\s+answer\s+(?:it\s+)?reliably|couldn't\s+put\s+an\s+answer\s+together/i;
+
+function sourceMeta(s) {
+  const base = SOURCE_NAMES[s.source] || s.source;
+  return s.source === "web" && s.domain ? `${base} · ${s.domain}` : base;
+}
 
 // ORBIT web passages have no title: use their opening words instead of the chunk id.
 function sourceTitle(s) {
@@ -30,6 +50,7 @@ function sourceTitle(s) {
 function friendlyStatus(text) {
   const t = (text || "").replace(/\.+$/, "").trim();
   if (/corpus/i.test(t)) return "Searching the astronomy library";
+  if (/live web/i.test(t)) return "Searching the live web";
   if (/tools are needed/i.test(t)) return "Checking whether a tool is needed";
   if (/offline fallback/i.test(t)) return "Model offline, answering from the library";
   if (/streaming answer/i.test(t)) return "Writing";
@@ -61,16 +82,25 @@ function CopyButton({ text }) {
 
 function Activity({ msg, live, statusText }) {
   const sources = msg.sources || [];
+  const ragCount = sources.filter((s) => s.retrieval !== "tavily").length;
+  const webCount = sources.filter((s) => s.retrieval === "tavily").length;
   const tools = msg.toolCalls || [];
   const showLive = live && !msg.content;
   if (!sources.length && !tools.length && !showLive) return null;
   return (
     <div className="activity" aria-live="polite">
-      {sources.length > 0 && (
+      {ragCount > 0 && (
         <span className="step">
           <PixelIcon name="book" size={12} />
           Searched the astronomy library
-          <span className="step-meta">{sources.length} sources</span>
+          <span className="step-meta">{ragCount} sources</span>
+        </span>
+      )}
+      {webCount > 0 && (
+        <span className="step">
+          <PixelIcon name="spark" size={12} />
+          Searched the live web
+          <span className="step-meta">{webCount} sources</span>
         </span>
       )}
       {tools.map((t, i) => {
@@ -131,7 +161,14 @@ function Sources({ sources, open, onToggle, highlighted, refs }) {
                   ) : (
                     <span className="source-title">{sourceTitle(s)}</span>
                   )}
-                  <span className="source-meta">{SOURCE_NAMES[s.source] || s.source}</span>
+                  <div className="source-meta-row">
+                    <span className="source-meta">{sourceMeta(s)}</span>
+                    {s.confidence && (
+                      <span className={clsx("source-conf", s.confidence)}>
+                        {CONFIDENCE_LABELS[s.confidence] || s.confidence}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </li>
             ))}
@@ -142,7 +179,17 @@ function Sources({ sources, open, onToggle, highlighted, refs }) {
   );
 }
 
-function AssistantMessage({ msg, idx, isLast, streaming, statusText, onRegenerate, animate }) {
+function AssistantMessage({
+  msg,
+  idx,
+  isLast,
+  streaming,
+  statusText,
+  onRegenerate,
+  onSearchWeb,
+  webAvailable,
+  animate,
+}) {
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [highlighted, setHighlighted] = useState(null);
   const sourceRefs = useRef({});
@@ -175,6 +222,17 @@ function AssistantMessage({ msg, idx, isLast, streaming, statusText, onRegenerat
           </div>
         )}
         {msg.stopped && !msg.content && <div className="msg-note">Stopped.</div>}
+        {!live &&
+          !streaming &&
+          isLast &&
+          webAvailable &&
+          !msg.usedWeb &&
+          !(msg.sources || []).some((s) => s.retrieval === "tavily") &&
+          (msg.offerWebSearch || ABSTENTION_RE.test(msg.content || "")) && (
+            <button type="button" className="web-offer-link" onClick={() => onSearchWeb(idx)}>
+              Want to look on the internet for your answer?
+            </button>
+          )}
 
         {!live && (msg.content || msg.sources?.length) ? (
           <div className="msg-foot">
@@ -515,6 +573,7 @@ export default function ChatView({
   models,
   model,
   onChooseModel,
+  webAvailable = false,
 }) {
   const scrollRef = useRef(null);
   const stickRef = useRef(true);
@@ -609,6 +668,8 @@ export default function ChatView({
                   streaming={streaming}
                   statusText={chat.statusText}
                   onRegenerate={chat.regenerate}
+                  onSearchWeb={chat.searchWeb}
+                  webAvailable={webAvailable}
                   animate={animate}
                 />
               );

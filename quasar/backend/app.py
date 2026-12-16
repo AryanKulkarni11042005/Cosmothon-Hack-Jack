@@ -29,9 +29,10 @@ from ..contract import SYSTEM_PROMPT_V1, passage_tuple, system_message
 from ..eval.metrics import verify_claims_against_evidence
 from ..rag.gate import is_small_talk, relevant_passages
 from ..rag.retriever import Retriever
+from ..rag.web import TavilyClient, build_web_query, is_abstention
 from ..tools import catalog, execute_tool, identify
 from .chat_store import ChatStore
-from .dates import fix_sky_datetime
+from .dates import fix_sky_datetime, is_sky_now_query, resolve_day, target_sky_datetime
 from .llm_client import LLMClient
 from .schemas import (
     ChatPatchRequest,
@@ -73,6 +74,21 @@ def _location_tuple(loc: Any) -> tuple[str, float, float] | None:
 
 COMPUTE_TOOLS = {"sky_now", "identify", "scope_calc"}  # tools whose answers passages cannot give
 NO_ANSWER_TEXT = "Sorry, I couldn't put an answer together for that. Try asking again, or ask one thing at a time."
+
+
+def _strip_abstained_turns(messages: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Drop earlier (user, abstention) pairs so past 'I'm not sure' replies don't anchor the 2B/0.8B model."""
+    if len(messages) <= 1:
+        return list(messages)
+    cleaned: list[dict[str, str]] = []
+    for msg in messages[:-1]:
+        if msg.get("role") == "assistant" and is_abstention(msg.get("content") or ""):
+            while cleaned and cleaned[-1].get("role") == "user":
+                cleaned.pop()
+            continue
+        cleaned.append(msg)
+    cleaned.append(messages[-1])
+    return cleaned
 
 
 def _clean_args(args: Any) -> dict[str, Any]:
@@ -147,6 +163,7 @@ def create_app(
     rag_dir: Path = RAG_DIR,
     llm_client: LLMClient | None = None,
     llm_clients: dict[str, LLMClient] | None = None,
+    web_client: TavilyClient | None = None,
     chat_db_path: Path = CHATS_DB_PATH,
 ) -> FastAPI:
     app = FastAPI(title="Quasar Astronomy API", version="0.1.0")
@@ -170,6 +187,7 @@ def create_app(
     app.state.llms = clients
     app.state.default_model = DEFAULT_CHAT_MODEL if DEFAULT_CHAT_MODEL in clients else next(iter(clients))
     app.state.llm = clients[app.state.default_model]
+    app.state.web_client = web_client if web_client is not None else TavilyClient()
     app.state.chat_store = ChatStore(chat_db_path)
 
     @app.get("/api/health", response_model=HealthResponse)
@@ -192,6 +210,7 @@ def create_app(
             model=app.state.llm.model,
             rag_chunks=ret.n_chunks if ret else 0,
             llm_reachable=default_ok,
+            web_available=app.state.web_client.is_configured,
             retrieval=getattr(ret, "mode", "dense") if ret else "off",
             default_model=app.state.default_model,
             models=models,
@@ -337,9 +356,16 @@ def create_app(
 
             try:
                 small_talk = is_small_talk(user_query)
-                # Greetings/thanks need neither passages nor tools (with tools offered, "Thanks!" got a sky_now report).
-                use_tools = req.use_tools and not small_talk
-                retrieved = req.use_rag and ret is not None and bool(user_query.strip()) and not small_talk
+                now_iso = _local_now(req.local_time)
+                now_dt = datetime.fromisoformat(now_iso)
+                location = _location_tuple(req.location)
+                conversation = [{"role": m.role, "content": m.content} for m in req.messages if m.role != "system"]
+                llm_conversation = _strip_abstained_turns(conversation)
+                llm_ok = await llm.is_reachable()
+
+                explicit_web = bool(req.use_web and app.state.web_client.is_configured and not small_talk and user_query.strip())
+                use_tools = req.use_tools and not small_talk and not explicit_web
+                retrieved = req.use_rag and ret is not None and bool(user_query.strip()) and not small_talk and not explicit_web
                 if retrieved:
                     yield _sse("status", {"stage": "retrieving", "detail": "Searching astronomy corpus..."})
                     hits = await asyncio.to_thread(ret.retrieve, user_query, RAG_K)
@@ -348,44 +374,76 @@ def create_app(
                         log.info("RAG gate: best score %.3f < %.2f, no passages for %r",
                                  max(h["score"] for h in hits), RAG_MIN_SCORE, user_query[:80])
 
-                # Exactly the training format (CONTRACTS.md v1.1): prompt, local time with offset, optional
-                # "User location: <name>, <lat>, <lon>", optional "# Context" with [n] (source: title) passages.
-                now_iso = _local_now(req.local_time)
-                location = _location_tuple(req.location)
-                conversation = [{"role": m.role, "content": m.content} for m in req.messages if m.role != "system"]
-
                 # Tool or passages? sft_v1 never mixes them, so with passages attached the model skips sky_now for
                 # "which planets tonight". Probe the first tokens without passages: if the model starts a computing
                 # tool (sky_now / identify / scope_calc), run a tool turn without passages. A catalog call keeps the
                 # passages: the 2B also probes catalog for "what is a nebula" or planets, which the passages answer.
-                if sources and use_tools and hasattr(llm, "probe_tool"):
-                    probe_msgs = [{"role": "system", "content": system_message(now_iso, location)}, *conversation]
+                probed_tool: str | None = None
+                if llm_ok and use_tools and hasattr(llm, "probe_tool") and sources:
+                    probe_msgs = [{"role": "system", "content": system_message(now_iso, location)}, *llm_conversation]
                     try:
-                        tool = await llm.probe_tool(probe_msgs)
-                        if tool in COMPUTE_TOOLS:
-                            log.info("Routing: %s turn, passages dropped for %r", tool, user_query[:80])
+                        probed_tool = await llm.probe_tool(probe_msgs)
+                        if sources and probed_tool in COMPUTE_TOOLS:
+                            log.info("Routing: %s turn, passages dropped for %r", probed_tool, user_query[:80])
                             sources = []
                     except (httpx.HTTPError, RuntimeError, KeyError, ValueError) as exc:
                         log.warning("Routing probe failed (%s): keeping the passages", exc)
-                if retrieved:
+
+                # Guard against stale dated RAG articles (e.g., "Tomorrow, January 20...") hijacking live sky-date
+                # queries like "what planets are visible tomorrow?" when the 24-tok probe missed sky_now.
+                force_sky_now = use_tools and is_sky_now_query(user_query, now_dt.date())
+                if force_sky_now and sources:
+                    log.info(
+                        "Routing: live sky date detected, dropping %d stale RAG passages for %r",
+                        len(sources),
+                        user_query[:80],
+                    )
+                    sources = []
+
+                # Explicit web search via Tavily: runs ONLY when requested (after an abstention prompt).
+                if explicit_web:
+                    yield _sse("status", {"stage": "web_search", "detail": "Searching live web..."})
+                    day_match = resolve_day(user_query, now_dt.date())
+                    target_day = day_match[0] if day_match else None
+                    web_query = build_web_query(user_query, target_day)
+                    sources = await app.state.web_client.search(web_query, max_results=RAG_K)
+
+                if sources or retrieved or explicit_web:
                     evidence_texts.extend(s["text"] for s in sources)
                     yield _sse("sources", {"sources": sources})
 
+                # If the model probe didn't select sky_now on a live sky-date query (and location is known),
+                # run sky_now deterministically for the resolved date so the model answers from real Skyfield data.
+                pre_ran_sky = False
+                if force_sky_now and location is not None and (not llm_ok or (hasattr(llm, "probe_tool") and probed_tool != "sky_now")):
+                    sky_args = {
+                        "lat": location[1],
+                        "lon": location[2],
+                        "datetime": target_sky_datetime(user_query, now_dt),
+                    }
+                    t_res = await asyncio.to_thread(execute_tool, "sky_now", sky_args)
+                    rec = {"tool": "sky_now", "args": sky_args, "result": t_res}
+                    tool_results.append(rec)
+                    evidence_texts.append(json.dumps(t_res, ensure_ascii=False))
+                    yield _sse("tool_result", rec)
+                    pre_ran_sky = True
+
                 sys_content = system_message(now_iso, location, [passage_tuple(s) for s in sources] or None)
-                llm_messages: list[dict[str, Any]] = [{"role": "system", "content": sys_content}, *conversation]
+                llm_messages: list[dict[str, Any]] = [{"role": "system", "content": sys_content}, *llm_conversation]
                 n_conv = len(llm_messages) - 1  # conversation turns, before any tool rounds are appended
 
-                llm_ok = await llm.is_reachable()
                 answer_chunks: list[str] = []
 
+                has_web_sources = any(s.get("retrieval") == "tavily" for s in sources)
+                turn_use_tools = use_tools and not has_web_sources
                 if llm_ok:
                     if hasattr(llm, "stream_turn"):
                         seen_calls: set[tuple[str, str]] = set()
-                        rounds = 3 if use_tools else 1
+                        rounds = 0 if pre_ran_sky else (3 if turn_use_tools else 1)
                         yield _sse("status", {"stage": "generating", "detail": "Thinking..."})
                         for _ in range(rounds):
                             round_calls: list[dict[str, Any]] = []
-                            async for ev in llm.stream_turn(llm_messages, use_tools=use_tools):
+                            async for ev in llm.stream_turn(llm_messages, use_tools=turn_use_tools):
                                 if ev["type"] == "token":
                                     answer_chunks.append(ev["text"])
                                     yield _sse("token", {"text": ev["text"]})
@@ -454,7 +512,7 @@ def create_app(
                                     answer_chunks.append(ev["text"])
                                     yield _sse("token", {"text": ev["text"]})
                     else:
-                        if use_tools:
+                        if turn_use_tools and not pre_ran_sky:
                             seen_calls: set[tuple[str, str]] = set()
                             for _ in range(3):
                                 yield _sse("status", {"stage": "tool_call", "detail": "Checking if astronomy tools are needed..."})
@@ -521,7 +579,12 @@ def create_app(
 
                         if not answer_chunks:
                             yield _sse("status", {"stage": "generating", "detail": "Streaming answer..."})
-                            async for tok in llm.stream_chat(llm_messages):
+                            stream_msgs = (
+                                _final_answer_messages(llm_messages[: 1 + n_conv], sources, tool_results)
+                                if pre_ran_sky
+                                else llm_messages
+                            )
+                            async for tok in llm.stream_chat(stream_msgs):
                                 answer_chunks.append(tok)
                                 yield _sse("token", {"text": tok})
                 else:
@@ -539,11 +602,18 @@ def create_app(
                     full_answer = NO_ANSWER_TEXT
                     yield _sse("token", {"text": full_answer})
                 claims = verify_claims_against_evidence(full_answer, evidence_texts)
+                offer_web_search = bool(
+                    not req.use_web
+                    and app.state.web_client.is_configured
+                    and not small_talk
+                    and is_abstention(full_answer)
+                )
                 done_payload: dict[str, Any] = {
                     "answer": full_answer,
                     "sources": sources,
                     "tool_calls": tool_results,
                     "claims": claims,
+                    "offer_web_search": offer_web_search,
                 }
                 if req.chat_id:
                     target_id = None if req.chat_id == "new" else req.chat_id

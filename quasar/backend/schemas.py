@@ -24,6 +24,7 @@ class ChatRequest(BaseModel):
     location: LocationIn | None = None
     use_rag: bool = True
     use_tools: bool = True
+    use_web: bool = False
     chat_id: str | None = None
     # Which chat model answers ("2b" or "0.8b", see quasar.config.CHAT_MODELS); None = the default model
     model: str | None = None
@@ -75,6 +76,7 @@ class HealthResponse(BaseModel):
     model: str
     rag_chunks: int
     llm_reachable: bool
+    web_available: bool = False
     retrieval: str = "dense"
     default_model: str = "2b"
     models: list[ModelStatus] = Field(default_factory=list)

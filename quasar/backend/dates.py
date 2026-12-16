@@ -93,3 +93,49 @@ def fix_sky_datetime(args: dict, user_msg: str, now: datetime) -> tuple[dict, st
     new["datetime"] = fixed.isoformat(timespec="seconds")
     return new, f"date added ({phrase!r}): {new['datetime']}"
 
+
+_SKY_OBSERVE_RE = re.compile(
+    r"\b(sky|star|stars|planet|planets|moon|visible|see|spot|watch|look|"
+    r"overhead|horizon|constellation|night|evening|tonight|sunrise|sunset|twilight)\b",
+    re.IGNORECASE,
+)
+_SKY_RELATIVE_DAY_RE = re.compile(
+    r"\b(tonight|today|this evening|this morning|now|right now|tomorrow|tomorow|tommorow|"
+    r"tmrw|tmr|day after tomorrow|in \d+ days?|in (?:a|one|two|three|four|five|six|seven) days?|"
+    r"(?:next |this )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|20\d\d-\d\d-\d\d)\b",
+    re.IGNORECASE,
+)
+_PAST_EVENT_RE = re.compile(r"\b(was|were|did|happened|last year|202[0-5])\b", re.IGNORECASE)
+_NON_SKYFIELD_RE = re.compile(
+    r"\b(alignment|conjunction|meteor(?:\s+shower)?|shower|supermoon|blood\s+moon|solstice|equinox|"
+    r"occultation|opposition|transit|aurora|kp\s*index|solar\s+storm|geomagnetic|solar\s+flare|"
+    r"launch(?:ed|ing)?|news|latest|article|mission|comet|eclipse)\b",
+    re.IGNORECASE,
+)
+
+
+def is_sky_now_query(user_msg: str, today: date) -> bool:
+    """True when user_msg asks about observable sky state on a specific/relative day (e.g. tomorrow's alignment)."""
+    msg = (user_msg or "").strip()
+    if not msg or _NON_SKYFIELD_RE.search(msg):
+        return False
+    if not _SKY_OBSERVE_RE.search(msg):
+        return False
+    if resolve_day(msg, today) is None:
+        return False
+    return not (_PAST_EVENT_RE.search(msg) and not _SKY_RELATIVE_DAY_RE.search(msg))
+
+
+def target_sky_datetime(user_msg: str, now: datetime) -> str:
+    """Resolve an ISO-8601 local timestamp for a sky_now query (e.g. tomorrow -> 21:00 local)."""
+    found = resolve_day(user_msg, now.date())
+    if found is None:
+        return now.isoformat(timespec="seconds")
+    day, phrase = found
+    if day == now.date():
+        if phrase in ("tonight", "this evening") and now.hour < 18:
+            return datetime.combine(day, DEFAULT_EVENING, tzinfo=now.tzinfo).isoformat(timespec="seconds")
+        return now.isoformat(timespec="seconds")
+    return datetime.combine(day, DEFAULT_EVENING, tzinfo=now.tzinfo).isoformat(timespec="seconds")
+
+
