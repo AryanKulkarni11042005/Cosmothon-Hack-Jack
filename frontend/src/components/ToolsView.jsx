@@ -2,6 +2,7 @@ import { useState } from "react";
 import { motion } from "motion/react";
 import { toast } from "sonner";
 import { callTool } from "../api";
+import { ToolCard } from "./ToolCards";
 
 export default function ToolsView({ location }) {
   const [skyRes, setSkyRes] = useState(null);
@@ -66,14 +67,14 @@ export default function ToolsView({ location }) {
             {skyLoading ? "Computing..." : "Compute Sky Now"}
           </button>
           {skyRes && (
-            <motion.pre
+            <motion.div
               initial={{ opacity: 0, scale: 0.98 }}
               animate={{ opacity: 1, scale: 1 }}
               transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
-              className="result-box"
+              style={{ marginTop: 12 }}
             >
-              {JSON.stringify(skyRes, null, 2)}
-            </motion.pre>
+              <ToolCard tool="sky_now" result={skyRes} />
+            </motion.div>
           )}
         </div>
 
@@ -120,14 +121,14 @@ export default function ToolsView({ location }) {
             {scopeLoading ? "Calculating..." : "Calculate Optics"}
           </button>
           {scopeRes && (
-            <motion.pre
+            <motion.div
               initial={{ opacity: 0, scale: 0.98 }}
               animate={{ opacity: 1, scale: 1 }}
               transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
-              className="result-box"
+              style={{ marginTop: 12 }}
             >
-              {JSON.stringify(scopeRes, null, 2)}
-            </motion.pre>
+              <ToolCard tool="scope_calc" result={scopeRes} />
+            </motion.div>
           )}
         </div>
 
@@ -148,14 +149,14 @@ export default function ToolsView({ location }) {
             {catLoading ? "Searching..." : "Search Catalog"}
           </button>
           {catRes && (
-            <motion.pre
+            <motion.div
               initial={{ opacity: 0, scale: 0.98 }}
               animate={{ opacity: 1, scale: 1 }}
               transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
-              className="result-box"
+              style={{ marginTop: 12 }}
             >
-              {JSON.stringify(catRes, null, 2)}
-            </motion.pre>
+              <ToolCard tool="catalog" result={catRes} />
+            </motion.div>
           )}
         </div>
       </div>

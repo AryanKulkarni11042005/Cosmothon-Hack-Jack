@@ -191,3 +191,17 @@ def test_hybrid_retriever_reports_mode_and_scores(tmp_path: Path, monkeypatch):
     dense = ret_mod.Retriever(rag_dir, mode="dense")
     assert dense.mode == "dense"
     assert dense.retrieve("What is NGC 7000?", k=1)[0]["retrieval"] == "dense"
+    hybrid.close()
+    dense.close()
+
+
+def test_relevant_passages_hybrid_bm25_gate():
+    from quasar.rag.gate import relevant_passages
+
+    exact_catalog = [{"text": "NGC 7000", "score": 0.62, "bm25_score": 11.4}]
+    weak_noise = [{"text": "random text", "score": 0.62, "bm25_score": 4.2}]
+    strong_dense = [{"text": "Orion Nebula", "score": 0.81, "bm25_score": 1.0}]
+
+    assert relevant_passages(exact_catalog, min_score=0.70, bm25_min_score=9.0) == exact_catalog
+    assert relevant_passages(weak_noise, min_score=0.70, bm25_min_score=9.0) == []
+    assert relevant_passages(strong_dense, min_score=0.70, bm25_min_score=9.0) == strong_dense

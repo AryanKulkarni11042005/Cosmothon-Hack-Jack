@@ -136,9 +136,14 @@ def _make_tool_trace(client: httpx.Client, base_url: str, model: str, rng: rando
     choice = rng.choice(["sky_now", "scope_calc", "catalog", "identify"])
     if choice == "sky_now":
         city, lat, lon = rng.choice(LOCATIONS)
-        dt = rng.choice(["2026-12-09T20:00:00Z", "2026-12-15T22:30:00Z", "2027-01-10T19:00:00Z"])
+        dt, day_label = rng.choice([
+            ("2026-12-09T20:00:00Z", "tonight (2026-12-09)"),
+            ("2026-12-10T21:00:00Z", "tomorrow (2026-12-10)"),
+            ("2026-12-15T22:30:00Z", "next Tuesday (2026-12-15)"),
+            ("2027-01-10T19:00:00Z", "on 2027-01-10"),
+        ])
         args = {"lat": lat, "lon": lon, "datetime": dt}
-        user_q = f"What planets and bright stars can I see from {city} (lat {lat}, lon {lon}) on {dt}?"
+        user_q = f"What planets and bright stars can I see from {city} (lat {lat}, lon {lon}) {day_label} at {dt[11:16]} UTC?"
     elif choice == "scope_calc":
         ap = rng.choice([70, 114, 150, 200, 254])
         fl = rng.choice([500, 750, 1000, 1200])
@@ -195,15 +200,17 @@ def generate_dataset(
     teacher_url: str = "http://127.0.0.1:8000/v1",
     teacher_model: str = "Qwen/Qwen3.5-9B",
     total_examples: int = 6000,
+    idk_ratio: float = 0.05,
     workers: int = 8,
     seed: int = 42,
 ) -> Path:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     src_path = chunks_path if chunks_path.exists() else CORPUS_CLEAN_PATH
-    n_qa = int(total_examples * 0.60)
+    clamped_idk = max(0.0, min(0.30, idk_ratio))
     n_tools = int(total_examples * 0.20)
-    n_idk = int(total_examples * 0.10)
-    n_multi = total_examples - n_qa - n_tools - n_idk
+    n_idk = int(total_examples * clamped_idk)
+    n_multi = int(total_examples * 0.10)
+    n_qa = max(0, total_examples - n_tools - n_idk - n_multi)
 
     seeds = _weighted_seed_pool(src_path, n_qa + n_idk * 2 + n_multi, seed=seed)
     tasks: list[tuple[str, int, object]] = []
@@ -266,6 +273,7 @@ def main():
     ap.add_argument("--teacher-url", default="http://127.0.0.1:8000/v1")
     ap.add_argument("--teacher-model", default="Qwen/Qwen3.5-9B")
     ap.add_argument("--total", type=int, default=6000)
+    ap.add_argument("--idk-ratio", type=float, default=0.05, help="fraction of abstention examples (v1 used 0.10; lowered for v2)")
     ap.add_argument("--workers", type=int, default=8)
     args = ap.parse_args()
     generate_dataset(
@@ -274,6 +282,7 @@ def main():
         teacher_url=args.teacher_url,
         teacher_model=args.teacher_model,
         total_examples=args.total,
+        idk_ratio=args.idk_ratio,
         workers=args.workers,
     )
 

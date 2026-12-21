@@ -91,8 +91,10 @@ llama-server -m data/models/quasar-mini/v1/gguf/quasar-mini-0.8b-v1.Q4_K_M.gguf 
 uv run uvicorn quasar.backend.app:app --host 127.0.0.1 --port 8000
 ```
 Open **`http://127.0.0.1:8000`** and pick **Quasar 2B** or **Quasar Mini 0.8B** in the chat header. A model whose
-server is not running shows as offline. Ports/URLs: `QUASAR_LLM_URL` (2B, default `:8080`), `QUASAR_MINI_LLM_URL`
-(0.8B, default `:8081`), `QUASAR_DEFAULT_MODEL` (`2b`).
+server is not running shows as offline. Ports/URLs/security env vars: `QUASAR_LLM_URL` (2B, default `:8080`),
+`QUASAR_MINI_LLM_URL` (0.8B, default `:8081`), `QUASAR_DEFAULT_MODEL` (`2b`), `QUASAR_HOST` (default `127.0.0.1` in
+`run_demo.ps1`; set `0.0.0.0` for LAN/phone testing), `QUASAR_ALLOWED_ORIGINS` (comma-separated CORS origins),
+`QUASAR_RAG_MIN_SCORE` (`0.70`), and `QUASAR_RAG_BM25_MIN_SCORE` (`9.0`).
 
 **How a chat turn works (both models).** The backend sends exactly the training format (`CONTRACTS.md` v1.1, built by
 `quasar/contract.py` and checked against `training/sft_checks.py` in the tests): the frozen `contracts/tools_v1.json`,
@@ -110,9 +112,9 @@ without text, the final answer is generated from the tool results passed as extr
    - Collapsible **Chat History Sidebar** (`data/chats.db` via SQLite): time-grouped conversations (**Pinned**, **Today**, **Yesterday**, **Previous 7 Days**, **Older**), live search (`GET /api/chats?q=...`), pin/unpin, inline rename, delete, and automatic Evidence restoration.
    - **Evidence & Citations Drawer:** displays tool JSON results, numbered RAG passages (`[1]`, `[2]`, ...), and sentence-level **Verified / Caution** grounding badges.
 2. **Point & Ask (`PointAndAsk`)**
-   - Interactive altitude/azimuth sky reticle + GPS coordinates calling `identify`, `catalog`, RAG, and `2B` explanation.
-3. **Astronomy Tools (`ToolsView`)**
-   - Direct UI forms for **`sky_now`** (Skyfield planetary/Moon/star positions + twilight), **`scope_calc`** (focal ratio, magnification, exit pupil, Dawes limit, 500-rule), and **`catalog`**.
+   - Interactive altitude/azimuth sky reticle + GPS coordinates calling `identify`, `catalog`, RAG (relevance-gated), and `2B` explanation, with an **Ask Quasar** handoff into a fresh chat.
+3. **Astronomy Tools (`ToolsView`, currently hidden in `frontend/src/App.jsx`)**
+   - Polished UI forms rendering shared `ToolCard` components for **`sky_now`**, **`scope_calc`**, and **`catalog`**. Currently hidden from sidebar navigation while chat renders tool cards inline.
 
 ---
 

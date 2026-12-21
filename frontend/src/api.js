@@ -1,19 +1,31 @@
 const API_BASE = (import.meta.env.VITE_API_BASE || "").replace(/\/$/, "");
 const SESSION_KEY = "quasar_session_id";
+let memorySessionId = null;
 
 export function apiUrl(path) {
   return `${API_BASE}${path}`;
 }
 
 export function getSessionId() {
-  let sid = localStorage.getItem(SESSION_KEY);
+  if (memorySessionId) return memorySessionId;
+  let sid = null;
+  try {
+    sid = localStorage.getItem(SESSION_KEY);
+  } catch {
+    sid = null;
+  }
   if (!sid) {
     sid =
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
         : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-    localStorage.setItem(SESSION_KEY, sid);
+    try {
+      localStorage.setItem(SESSION_KEY, sid);
+    } catch {
+      // storage blocked (private mode): fall back to in-memory session id for this tab
+    }
   }
+  memorySessionId = sid;
   return sid;
 }
 
@@ -107,6 +119,27 @@ export async function streamChat(payload, handlers, { signal } = {}) {
   const decoder = new TextDecoder();
   let buffer = "";
 
+  function dispatchBlock(block) {
+    if (!block.trim()) return;
+    let eventName = "message";
+    const dataLines = [];
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (!dataLines.length) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(dataLines.join("\n"));
+    } catch {
+      return;
+    }
+    handlers[eventName]?.(parsed);
+  }
+
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -116,19 +149,13 @@ export async function streamChat(payload, handlers, { signal } = {}) {
     buffer = blocks.pop() || "";
 
     for (const block of blocks) {
-      if (!block.trim()) continue;
-      let eventName = "message";
-      const dataLines = [];
-      for (const line of block.split("\n")) {
-        if (line.startsWith("event:")) {
-          eventName = line.slice(6).trim();
-        } else if (line.startsWith("data:")) {
-          dataLines.push(line.slice(5).trim());
-        }
-      }
-      if (!dataLines.length) continue;
-      const parsed = JSON.parse(dataLines.join("\n"));
-      handlers[eventName]?.(parsed);
+      dispatchBlock(block);
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    for (const block of buffer.split("\n\n")) {
+      dispatchBlock(block);
     }
   }
 }

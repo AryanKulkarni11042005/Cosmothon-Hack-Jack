@@ -17,6 +17,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from ..config import (
+    ALLOWED_ORIGINS,
     CHAT_MODELS,
     CHATS_DB_PATH,
     DEFAULT_CHAT_MODEL,
@@ -167,10 +168,11 @@ def create_app(
     chat_db_path: Path = CHATS_DB_PATH,
 ) -> FastAPI:
     app = FastAPI(title="Quasar Astronomy API", version="0.1.0")
+    allow_all = "*" in ALLOWED_ORIGINS
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
+        allow_origins=["*"] if allow_all else ALLOWED_ORIGINS,
+        allow_credentials=not allow_all,
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -293,7 +295,8 @@ def create_app(
             cat_info = await asyncio.to_thread(catalog, raw_name)
             ret: Retriever | None = app.state.retriever
             if ret is not None:
-                sources = await asyncio.to_thread(ret.retrieve, raw_name, 2)
+                raw_sources = await asyncio.to_thread(ret.retrieve, raw_name, 2)
+                sources = relevant_passages(raw_sources)
 
         if not req.explain or not best:
             msg = (

@@ -39,7 +39,7 @@ gcloud compute ssh VM_NAME --zone=ZONE
 # on the VM
 sudo shutdown -h +240                         # safety timer (longer for full runs, see Money)
 tmux new -s train                             # or: tmux attach -t train
-cd CosmothonV1 && git pull origin aryan-branch
+cd <repo-dir> && git pull origin aryan-branch
 read -s HF_TOKEN && export HF_TOKEN           # paste the Hugging Face token, press Enter
 bash training/gcp/run_train.sh --model 2b --mode smoke     # or probe / full (see step 4)
 ```
@@ -78,12 +78,12 @@ Everything below runs inside tmux, so a dropped SSH connection doesn't stop trai
 The repo is public, so no GitHub token or credentials are needed. Clone **`aryan-branch`**:
 
 ```bash
-git clone -b aryan-branch https://github.com/AryanKulkarni11042005/CosmothonV1.git
-cd CosmothonV1
+git clone -b aryan-branch <repo-url>
+cd <repo-dir>
 git branch --show-current       # must print: aryan-branch
 ```
 
-In later sessions: `cd CosmothonV1 && git pull origin aryan-branch`.
+In later sessions: `cd <repo-dir> && git pull origin aryan-branch`.
 
 ## 3. Give the run your Hugging Face token
 
@@ -126,7 +126,7 @@ tail -50 runs/<run-name>/run.log
 Copy a run folder to your laptop (from your laptop):
 
 ```bash
-gcloud compute scp --recurse VM_NAME:~/CosmothonV1/runs/<run-name> . --zone=ZONE
+gcloud compute scp --recurse VM_NAME:~/<repo-dir>/runs/<run-name> . --zone=ZONE
 ```
 
 Pushed exports are at `https://huggingface.co/AryanKulkarni1104/quasar-2b/tree/main/v1`. Add the `runs.md` row

@@ -1,11 +1,46 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, Check, ChevronDown, Copy, MapPin, PanelLeftOpen, RotateCcw, SlidersHorizontal, Square } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, Copy, Download, MapPin, PanelLeftOpen, RotateCcw, SlidersHorizontal, Square } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { toast } from "sonner";
 import clsx from "clsx";
 import { BRAND, toolLabel } from "../brand";
 import Markdown from "./Markdown";
 import PixelIcon from "./PixelIcon";
+import { EASE, SplitWordReveal, TextSwap } from "./TextMotion";
+import ToolCards from "./ToolCards";
+
+function exportChatMarkdown(title, messages) {
+  const safeName = (title || "quasar-chat")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48) || "quasar-chat";
+  const lines = [`# ${title || "Quasar Chat"}`, ""];
+  for (const m of messages || []) {
+    if (m.role === "user") {
+      lines.push("## You", "", m.content || "", "");
+    } else if (m.role === "assistant") {
+      lines.push("## Quasar", "", m.content || "", "");
+      if (m.sources?.length) {
+        lines.push("**Sources**");
+        m.sources.forEach((s, i) => {
+          const label = s.title || s.source || `Source ${i + 1}`;
+          lines.push(s.url ? `${i + 1}. [${label}](${s.url})` : `${i + 1}. ${label}`);
+        });
+        lines.push("");
+      }
+    }
+  }
+  const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${safeName}.md`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const WELCOME_TITLE = "What are we looking at tonight?";
 
 const STARTERS = [
   "Which planets can I see tonight?",
@@ -13,8 +48,6 @@ const STARTERS = [
   "200 mm aperture, 1200 mm focal length, 25 mm eyepiece: what magnification?",
   "Tell me about M42. Can a beginner find it?",
 ];
-
-const EASE = [0.23, 1, 0.32, 1];
 
 const SOURCE_NAMES = {
   wikipedia: "Wikipedia",
@@ -120,7 +153,7 @@ function Activity({ msg, live, statusText }) {
             <i />
             <i />
           </span>
-          {friendlyStatus(statusText)}
+          <TextSwap text={friendlyStatus(statusText)} distance={5} duration={0.18} />
         </span>
       )}
     </div>
@@ -214,6 +247,7 @@ function AssistantMessage({
       <img src={BRAND.logo} alt="" className="msg-avatar" />
       <div className="msg-body">
         <Activity msg={msg} live={live} statusText={statusText} />
+        <ToolCards toolCalls={msg.toolCalls} />
         {msg.content ? <Markdown text={msg.content} onCiteClick={onCite} /> : null}
         {msg.error && (
           <div className="msg-error" role="alert">
@@ -612,11 +646,24 @@ export default function ChatView({
           <ModelPicker models={models} model={model} onChoose={onChooseModel} disabled={chat.streaming} />
           {!empty && (
             <span className="chat-title" title={chat.activeTitle}>
-              {chat.activeTitle}
+              <TextSwap text={chat.activeTitle} distance={4} duration={0.16} className="chat-title-text" />
             </span>
           )}
         </div>
-        <LocationChip location={location} onUpdateLocation={onUpdateLocation} />
+        <div className="chat-top-right">
+          {!empty && (
+            <button
+              type="button"
+              className="icon-btn"
+              title="Export chat as Markdown"
+              aria-label="Export chat as Markdown"
+              onClick={() => exportChatMarkdown(chat.activeTitle, messages)}
+            >
+              <Download size={16} />
+            </button>
+          )}
+          <LocationChip location={location} onUpdateLocation={onUpdateLocation} />
+        </div>
       </header>
 
       <div ref={scrollRef} className="chat-scroll" onScroll={onScroll}>
@@ -624,12 +671,14 @@ export default function ChatView({
           <div className="welcome">
             <motion.div
               className="welcome-inner"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.3, ease: EASE }}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.22, ease: EASE }}
             >
               <img src={BRAND.logo} alt={`${BRAND.name} logo`} className="welcome-logo" />
-              <h1 className="welcome-title">What are we looking at tonight?</h1>
+              <h1 className="welcome-title" aria-label={WELCOME_TITLE}>
+                <SplitWordReveal text={WELCOME_TITLE} />
+              </h1>
               <p className="welcome-sub">Planets, stars, deep-sky objects, telescopes and astrophotography. Runs fully offline.</p>
               <Composer chat={chat} autoFocus />
               <div className="starters">

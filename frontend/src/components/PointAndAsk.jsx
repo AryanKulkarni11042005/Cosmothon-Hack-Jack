@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { Compass, Crosshair, MapPin, Moon, PanelLeftOpen } from "lucide-react";
+import { Compass, Crosshair, MapPin, MessageSquare, Moon, PanelLeftOpen } from "lucide-react";
 import clsx from "clsx";
 import { motion, useSpring } from "motion/react";
 import { toast } from "sonner";
 import { callIdentify, callTool } from "../api";
+import { EASE, ScrambleText, TextSwap } from "./TextMotion";
 
 const DIAL_RADIUS_PX = 260 * 0.44; // Matches 44% sky-dome horizon radius inside 260px dial
 
-export default function PointAndAsk({ location, onUpdateLocation, sidebarHidden, onShowSidebar }) {
+export default function PointAndAsk({ location, onUpdateLocation, sidebarHidden, onShowSidebar, onAskInChat }) {
   const [rawAz, setRawAz] = useState(145);
   const [altDeg, setAltDeg] = useState(35);
   const [azOffset, setAzOffset] = useState(0);
@@ -20,6 +21,7 @@ export default function PointAndAsk({ location, onUpdateLocation, sidebarHidden,
   const dialRef = useRef(null);
   const draggingRef = useRef(false);
   const activePointerRef = useRef(null);
+  const resultIdRef = useRef(0);
 
   const calibratedAz = ((rawAz + azOffset) % 360 + 360) % 360;
   const rPx = (1 - altDeg / 90) * DIAL_RADIUS_PX;
@@ -164,9 +166,9 @@ export default function PointAndAsk({ location, onUpdateLocation, sidebarHidden,
         radius_deg: 20,
         explain: true,
       });
-      setResult(res);
+      setResult({ ...res, _id: ++resultIdRef.current });
     } catch (err) {
-      setResult({ explanation: `Identification failed: ${err.message}` });
+      setResult({ explanation: `Identification failed: ${err.message}`, _id: ++resultIdRef.current });
       toast.error(`Identification failed: ${err.message}`);
     } finally {
       setLoading(false);
@@ -280,7 +282,7 @@ export default function PointAndAsk({ location, onUpdateLocation, sidebarHidden,
             onClick={identifyTarget}
           >
             <Crosshair size={16} />
-            {loading ? "Identifying..." : "Identify Object Here"}
+            <TextSwap text={loading ? "Identifying..." : "Identify Object Here"} distance={4} duration={0.16} />
           </button>
         </div>
 
@@ -295,14 +297,30 @@ export default function PointAndAsk({ location, onUpdateLocation, sidebarHidden,
 
           {result ? (
             <motion.div
-              key={`${result.identification?.best_match?.name || "res"}-${altDeg}-${calibratedAz}`}
+              key={result._id}
               initial={{ opacity: 0, y: 6, scale: 0.985 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
+              transition={{ duration: 0.2, ease: EASE }}
             >
               <div className="result-box" style={{ fontSize: "0.95rem", marginBottom: 14 }}>
                 {result.explanation}
               </div>
+
+              {onAskInChat && result.identification?.best_match && (
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  style={{ marginBottom: 10 }}
+                  onClick={() => {
+                    const bm = result.identification.best_match;
+                    onAskInChat(
+                      `Tell me more about ${bm.name} (${bm.kind}), which I spotted near alt ${altDeg.toFixed(1)}°, az ${calibratedAz.toFixed(1)}°. How can a beginner observe it?`,
+                    );
+                  }}
+                >
+                  <MessageSquare size={15} /> Ask Quasar about {result.identification.best_match.name}
+                </button>
+              )}
 
               {result.identification?.matches?.length > 0 && (
                 <div>
@@ -310,7 +328,11 @@ export default function PointAndAsk({ location, onUpdateLocation, sidebarHidden,
                   {result.identification.matches.map((m, i) => (
                     <div key={i} className="evidence-card">
                       <h4>
-                        {m.name} ({m.kind})
+                        {i === 0 ? (
+                          <ScrambleText text={`${m.name} (${m.kind})`} duration={0.38} />
+                        ) : (
+                          `${m.name} (${m.kind})`
+                        )}
                       </h4>
                       <div className="evidence-meta num-readout">
                         Sep {m.angular_separation_deg}° · Alt {m.alt_deg}° · Az {m.az_deg}°

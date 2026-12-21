@@ -69,8 +69,9 @@ if ($llamaCmd) {
 }
 
 try {
-    Write-Host "Starting FastAPI + UI at http://127.0.0.1:8000 ..."
-    uv run uvicorn quasar.backend.app:app --host 0.0.0.0 --port 8000
+    $bindHost = if ($env:QUASAR_HOST) { $env:QUASAR_HOST } else { "127.0.0.1" }
+    Write-Host "Starting FastAPI + UI at http://${bindHost}:8000 (set QUASAR_HOST=0.0.0.0 for LAN/phone access)..."
+    uv run uvicorn quasar.backend.app:app --host $bindHost --port 8000
 } finally {
     foreach ($p in $procs) {
         if ($p -and -not $p.HasExited) {

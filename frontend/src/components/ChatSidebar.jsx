@@ -3,6 +3,7 @@ import { Check, Compass, MessageSquare, PanelLeftClose, Pencil, Pin, PinOff, Plu
 import { AnimatePresence, motion } from "motion/react";
 import clsx from "clsx";
 import { BRAND } from "../brand";
+import { ScrambleText } from "./TextMotion";
 
 function groupChats(chats) {
   const now = new Date();
@@ -60,7 +61,9 @@ export default function ChatSidebar({ chat, view, onNavigate, health, activeMode
         <div className="sidebar-head">
           <div className="brand">
             <img src={BRAND.logo} alt="" className="brand-logo" />
-            <span className="brand-name">{BRAND.name}</span>
+            <span className="brand-name">
+              <ScrambleText text={BRAND.name} trigger="hover" duration={0.28} />
+            </span>
           </div>
           <button
             type="button"

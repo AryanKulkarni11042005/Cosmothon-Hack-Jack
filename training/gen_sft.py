@@ -242,9 +242,26 @@ def main():
     ap.add_argument("--passage-chars", type=int, default=1900,
                     help="~4.4 chars/token: 1900 ≈ 430 tokens (fits max_seq_len 3072 at k=3). Use 1000 for 2048")
     ap.add_argument("--max-model-len", type=int, default=6144)
-    ap.add_argument("--push", action="store_true", help=f"upload v1/train.jsonl + v1/val.jsonl to {SFT_REPO}")
+    ap.add_argument("--version", choices=["v1", "v2"], default="v1",
+                    help="sft version: v1 reproduces the frozen mix; v2 lowers IDK to 5% and adds varied sky dates")
+    ap.add_argument("--idk-ratio", type=float, default=None,
+                    help="override IDK fraction (defaults: 0.10 for v1, 0.05 for v2)")
+    ap.add_argument("--varied-sky-dates", action="store_true",
+                    help="include tomorrow / day-after-tomorrow / weekday / explicit-date sky_now prompts (on by default in v2)")
+    ap.add_argument("--push", action="store_true", help=f"upload <version>/train.jsonl + <version>/val.jsonl to {SFT_REPO}")
     args = ap.parse_args()
     quant = None if args.quantization.lower() == "none" else args.quantization
+    varied_dates = args.varied_sky_dates or args.version == "v2"
+    if args.idk_ratio is not None:
+        idk_rate = max(0.0, min(0.30, args.idk_ratio))
+    else:
+        idk_rate = 0.05 if args.version == "v2" else MIX["idk"]
+    global OUT_DIR
+    OUT_DIR = DATA / "sft" / args.version
+    if idk_rate != MIX["idk"]:
+        delta = MIX["idk"] - idk_rate
+        MIX["idk"] = idk_rate
+        MIX["grounded_qa"] = round(MIX["grounded_qa"] + delta, 4)
 
     token = os.environ.get("HF_TOKEN")
     if not token:
@@ -421,6 +438,12 @@ def main():
     SKY_Q_LINE = ["What planets can I see tonight at {h}?", "What's visible in the sky tonight at {h}?",
                   "Which planets will be up at {h} tonight?"]
     SKY_Q_CITY = ["I'm in {c}. What planets can I see tonight at {h}?", "What can I see from {c} tonight at {h}?"]
+    SKY_Q_REL = {
+        "tomorrow": (1, "What planets can I see tomorrow at {h}?", "at {h} tomorrow"),
+        "day_after": (2, "What's visible the day after tomorrow at {h}?", "at {h} the day after tomorrow"),
+        "weekday": (None, "Which planets will be up {wd_phrase} at {h}?", "at {h} {wd_phrase}"),
+        "explicit": (None, "What planets can I see on {date_label} at {h}?", "at {h} on {date_label}"),
+    }
     for i in range(want["sky_now"]):
         place = rng.choice(places)
         mode = rng.choice(["line", "line", "city", "now"])
@@ -429,7 +452,30 @@ def main():
         d = date(2026, 1, 1) + timedelta(days=rng.randrange(365))
         now = datetime(d.year, d.month, d.day, rng.randint(16, hour - 1), rng.choice([0, 10, 25, 40, 55]), tzinfo=tz)
         when = datetime(d.year, d.month, d.day, hour, 0, tzinfo=tz)
-        if mode == "now":
+        if varied_dates and mode != "now" and rng.random() < 0.30:
+            rel_kind = rng.choice(list(SKY_Q_REL))
+            if rel_kind in ("tomorrow", "day_after"):
+                offset, q_tpl, p_tpl = SKY_Q_REL[rel_kind]
+                target_d = d + timedelta(days=offset)
+                q = q_tpl.format(h=hour_words(hour))
+                phrase = p_tpl.format(h=hour_words(hour))
+            elif rel_kind == "weekday":
+                offset = rng.randint(2, 6)
+                target_d = d + timedelta(days=offset)
+                wd_phrase = f"on {target_d.strftime('%A')}"
+                q = SKY_Q_REL["weekday"][1].format(h=hour_words(hour), wd_phrase=wd_phrase)
+                phrase = SKY_Q_REL["weekday"][2].format(h=hour_words(hour), wd_phrase=wd_phrase)
+            else:
+                offset = rng.randint(3, 45)
+                target_d = d + timedelta(days=offset)
+                date_label = target_d.strftime("%Y-%m-%d")
+                q = SKY_Q_REL["explicit"][1].format(h=hour_words(hour), date_label=date_label)
+                phrase = SKY_Q_REL["explicit"][2].format(h=hour_words(hour), date_label=date_label)
+            when = datetime(target_d.year, target_d.month, target_d.day, hour, 0, tzinfo=tz)
+            line = True
+            a = dict(lat=place[1], lon=place[2], datetime=iso(when))
+            mode = f"varied_{rel_kind}"
+        elif mode == "now":
             now = when = night(place)
             q, a, phrase, line = "What's up in the sky right now?", dict(lat=place[1], lon=place[2]), "right now", True
         else:
@@ -541,7 +587,7 @@ def main():
         if hits:
             drops["decontam"] += 1
             continue
-        r["id"] = f"sft-v1-{len(clean) + 1:06d}"
+        r["id"] = f"sft-{args.version}-{len(clean) + 1:06d}"
         v = validate_record(r, smoke=False)
         if v:
             drops["contract"] += 1
@@ -591,14 +637,14 @@ def main():
         api.create_repo(SFT_REPO, repo_type="dataset", private=True, exist_ok=True)
         if not api.repo_info(SFT_REPO, repo_type="dataset").private:
             sys.exit(f"{SFT_REPO} is public; refusing to push")
-        existing = [f for f in api.list_repo_files(SFT_REPO, repo_type="dataset") if f.startswith("v1/")]
+        existing = [f for f in api.list_repo_files(SFT_REPO, repo_type="dataset") if f.startswith(f"{args.version}/")]
         if existing:
-            sys.exit(f"{SFT_REPO}/v1 already exists ({len(existing)} files); versions are never overwritten. "
+            sys.exit(f"{SFT_REPO}/{args.version} already exists ({len(existing)} files); versions are never overwritten. "
                      "Delete it on the Hub on purpose, or change the version.")
         for name in ("train.jsonl", "val.jsonl", "report.json"):
-            api.upload_file(path_or_fileobj=str(OUT_DIR / name), path_in_repo=f"v1/{name}", repo_id=SFT_REPO,
-                            repo_type="dataset", commit_message=f"sft_v1: {name}")
-        print(f"pushed to https://huggingface.co/datasets/{SFT_REPO}/tree/main/v1")
+            api.upload_file(path_or_fileobj=str(OUT_DIR / name), path_in_repo=f"{args.version}/{name}", repo_id=SFT_REPO,
+                            repo_type="dataset", commit_message=f"sft_{args.version}: {name}")
+        print(f"pushed to https://huggingface.co/datasets/{SFT_REPO}/tree/main/{args.version}")
 
 
 if __name__ == "__main__":

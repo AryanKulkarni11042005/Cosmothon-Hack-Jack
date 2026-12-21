@@ -116,8 +116,23 @@ def test_eval_metrics_and_skybench():
     assert name_ok and args_ok
 
     sb = build_skybench()
-    assert len(sb) == 18
+    assert len(sb) == 30
     assert all(item["ground_truth"] and item["required_tokens"] for item in sb)
+    assert len({item["id"] for item in sb}) == len(sb)
+
+
+def test_eval_metrics_bold_think_units_and_negation():
+    assert extract_choice_letters("**Answer:** B", set("ABCD")) == "B"
+    assert extract_choice_letters("**A.** Orion Nebula", set("ABCD")) == "A"
+    assert extract_choice_letters("reasoning text\n</think>\n\nC", set("ABCD")) == "C"
+
+    ev_unit = ["The telescope has a 1200 mm focal length and 200 mm aperture."]
+    unit_claims = verify_claims_against_evidence("The telescope has a 1.2 m focal length and 20 cm aperture.", ev_unit)
+    assert unit_claims and unit_claims[0]["grounded"] is True
+
+    ev_neg = ["Mars appears red because of iron oxide dust on its surface."]
+    neg_claims = verify_claims_against_evidence("Mars is not red because of iron oxide dust on its surface.", ev_neg)
+    assert neg_claims and neg_claims[0]["grounded"] is False
 
 
 def test_run_eval_extracts_openai_and_xml_tool_calls():

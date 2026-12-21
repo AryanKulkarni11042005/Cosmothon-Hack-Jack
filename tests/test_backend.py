@@ -252,6 +252,70 @@ def test_backend_session_scoping_isolates_chat_history(tmp_path: Path):
     assert client.delete(f"/api/chats/{alice['id']}", headers={"X-Session-ID": "bob-browser"}).status_code == 404
 
 
+def test_chat_search_ignores_metadata_and_finds_old_rows(tmp_path: Path):
+    from quasar.backend.chat_store import ChatStore
+
+    store = ChatStore(tmp_path / "search.db")
+    target = store.save_chat(
+        title="Early sky log",
+        messages=[
+            {"role": "user", "content": "Where is Andromeda tonight?"},
+            {
+                "role": "assistant",
+                "content": "M31 is high in the northeast.",
+                "claims": [{"text": "M31 is high", "badge": "verified", "grounded": True}],
+                "sources": [{"chunk_id": "nasa-secret-token", "source": "nasa", "text": "x"}],
+            },
+        ],
+    )
+    for i in range(5):
+        store.save_chat(title=f"Noise {i}", messages=[{"role": "user", "content": f"Mars note {i}"}])
+
+    # Metadata keys/values ("verified", "nasa-secret-token") must not match user/assistant content search.
+    assert store.list_chats(query="verified") == []
+    assert store.list_chats(query="nasa-secret-token") == []
+    # Older matching chat is still found even when limit is smaller than total rows.
+    hits = store.list_chats(query="andromeda", limit=2)
+    assert [h["id"] for h in hits] == [target["id"]]
+    # SQL LIKE wildcards are escaped cleanly.
+    assert store.list_chats(query="%") == []
+
+
+def test_identify_applies_rag_relevance_gate(tmp_path: Path):
+    app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=_MockLLM(), chat_db_path=tmp_path / "chats.db")
+
+    class _WeakRetriever:
+        n_chunks = 1
+        mode = "hybrid"
+
+        def retrieve(self, q, k=2):
+            return [{"source": "orbit", "title": "Unrelated", "text": "Baking bread", "score": 0.42, "bm25_score": 1.2}]
+
+    app.state.retriever = _WeakRetriever()
+    client = TestClient(app)
+    resp = client.post(
+        "/api/identify",
+        json={"alt_deg": 45.0, "az_deg": 180.0, "lat": 18.5204, "lon": 73.8567, "datetime": "2026-12-09T17:00:00Z", "radius_deg": 45.0},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["sources"] == []
+
+
+def test_cors_does_not_allow_wildcard_with_credentials(tmp_path: Path):
+    app = create_app(rag_dir=tmp_path / "empty_rag", llm_client=_MockLLM(), chat_db_path=tmp_path / "chats.db")
+    client = TestClient(app)
+    ok = client.options(
+        "/api/health",
+        headers={"Origin": "http://127.0.0.1:8000", "Access-Control-Request-Method": "GET"},
+    )
+    assert ok.headers.get("access-control-allow-origin") == "http://127.0.0.1:8000"
+    blocked = client.options(
+        "/api/health",
+        headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "GET"},
+    )
+    assert "access-control-allow-origin" not in blocked.headers
+
+
 def test_backend_stream_turn_streams_tokens_without_buffering(tmp_path: Path):
     class _StreamingTurnLLM:
         model = "quasar-2b-stream"

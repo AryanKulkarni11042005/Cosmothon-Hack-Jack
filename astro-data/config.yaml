@@ -5,7 +5,7 @@
 project:
   name: "Quasar"          # Quite Unhinged Answers about Stars, Asteroids & Rocks (subject to change)
   version: "V0"
-  repo_url: "https://github.com/AryanKulkarni11042005/CosmothonV1"
+  repo_url: "https://github.com/<owner>/<repo>"   # set your repository URL in config.local.yaml (git-ignored)
 
 http:
   contact_email: "CHANGE_ME@example.com"   # placeholder; set the real one in config.local.yaml (git-ignored)

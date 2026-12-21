@@ -49,8 +49,18 @@ MODEL_NAME = os.getenv("QUASAR_MODEL_NAME", "Qwen/Qwen3.5-2B")
 EMBED_MODEL_NAME = os.getenv("QUASAR_EMBED_MODEL", "BAAI/bge-small-en-v1.5")
 # "hybrid" = dense (FAISS) + BM25 fused with Reciprocal Rank Fusion when data/rag/bm25/ exists; "dense" = FAISS only
 RETRIEVAL_MODE = os.getenv("QUASAR_RETRIEVAL", "hybrid")
-# Chat sends passages only if the best one has at least this dense cosine (see quasar/rag/gate.py)
+# Chat sends passages if the best dense cosine >= RAG_MIN_SCORE OR the best BM25 score >= RAG_BM25_MIN_SCORE
+# (see quasar/rag/gate.py; BM25 threshold 9.0 comes from app/compare_retrieval.py above highest off-topic 8.85).
 RAG_MIN_SCORE = float(os.getenv("QUASAR_RAG_MIN_SCORE", "0.70"))
+RAG_BM25_MIN_SCORE = float(os.getenv("QUASAR_RAG_BM25_MIN_SCORE", "9.0"))
+ALLOWED_ORIGINS = [
+    o.strip()
+    for o in os.getenv(
+        "QUASAR_ALLOWED_ORIGINS",
+        "http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:5173,http://localhost:5173",
+    ).split(",")
+    if o.strip()
+]
 EPHEMERIS_NAME = os.getenv("QUASAR_EPHEMERIS", "de421.bsp")
 LLM_BASE_URL = os.getenv("QUASAR_LLM_URL", "http://127.0.0.1:8080/v1")
 LLM_API_KEY = os.getenv("QUASAR_LLM_API_KEY", "not-needed")

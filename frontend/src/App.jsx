@@ -114,6 +114,10 @@ export default function App() {
                   onUpdateLocation={setLocation}
                   sidebarHidden={sidebarHidden}
                   onShowSidebar={showSidebar}
+                  onAskInChat={(prompt) => {
+                    setView("chat");
+                    chat.askFresh(prompt);
+                  }}
                 />
               )}
             </motion.div>

@@ -22,10 +22,49 @@ _FILLER_PREFIX = (
 _THINK_RE = re.compile(r"<think>.*?</think>\s*", re.DOTALL)
 _CITE_RE = re.compile(r"\[\d+\]")
 _OL_PREFIX_RE = re.compile(r"^\d+\.\s+")
+_UNIT_VAL_RE = re.compile(
+    r"\b(\d+(?:\.\d+)?)\s*(mm|cm|m|km|arcsec|arcmin|deg(?:rees?)?|°)\b",
+    re.IGNORECASE,
+)
+_NEG_RE = re.compile(
+    r"\b(?:is\s+not|isn't|are\s+not|aren't|does\s+not|doesn't|do\s+not|don't|"
+    r"cannot|can't|never|has\s+no|have\s+no|without)\b",
+    re.IGNORECASE,
+)
 
 
 def _strip_think(text: str) -> str:
-    return _THINK_RE.sub("", text or "").strip()
+    cleaned = _THINK_RE.sub("", text or "")
+    # Handle truncated/prefixed output where only a closing </think> tag appears
+    if "</think>" in cleaned and "<think>" not in cleaned:
+        cleaned = cleaned.split("</think>", 1)[1]
+    return cleaned.strip()
+
+
+def _expand_unit_nums(text: str) -> set[str]:
+    """Return canonical numeric strings including common metric/angle unit conversions."""
+    out: set[str] = {_canon_num(n) for n in _NUMBER_RE.findall(text)}
+    for raw_val, raw_unit in _UNIT_VAL_RE.findall(text):
+        try:
+            val = float(raw_val)
+        except ValueError:
+            continue
+        unit = raw_unit.lower()
+        if unit == "mm":
+            out.update({_canon_num(f"{val / 10:.6g}"), _canon_num(f"{val / 1000:.6g}")})
+        elif unit == "cm":
+            out.update({_canon_num(f"{val * 10:.6g}"), _canon_num(f"{val / 100:.6g}")})
+        elif unit == "m":
+            out.update({_canon_num(f"{val * 1000:.6g}"), _canon_num(f"{val * 100:.6g}"), _canon_num(f"{val / 1000:.6g}")})
+        elif unit == "km":
+            out.add(_canon_num(f"{val * 1000:.6g}"))
+        elif unit == "arcsec":
+            out.update({_canon_num(f"{val / 60:.6g}"), _canon_num(f"{val / 3600:.6g}")})
+        elif unit == "arcmin":
+            out.update({_canon_num(f"{val * 60:.6g}"), _canon_num(f"{val / 60:.6g}")})
+        elif unit.startswith("deg") or unit == "°":
+            out.update({_canon_num(f"{val * 60:.6g}"), _canon_num(f"{val * 3600:.6g}")})
+    return out
 
 
 def _canon_num(s: str) -> str:
@@ -39,15 +78,16 @@ def _canon_num(s: str) -> str:
 def extract_choice_letters(text: str, valid_keys: set[str]) -> str | None:
     """Extract single/multi MCQ letters (e.g. 'B' or 'AC') from model output."""
     t = _strip_think(text)
+    t_plain = t.replace("**", "").strip()
     m = re.search(
         r"(?i)(?:answers?|choices?|options?)\s*(?:are|is|:)?\s*\(?([A-E](?:\s*(?:,|and|&)\s*[A-E]|\s*[A-E])*)\)?",
-        t,
+        t_plain,
     )
     if m:
         letters = "".join(sorted({c.upper() for c in m.group(1) if c.upper() in valid_keys}))
         if letters:
             return letters
-    first_line = t.splitlines()[0].strip() if t else ""
+    first_line = t_plain.splitlines()[0].strip() if t_plain else ""
     m2 = re.match(r"^\(?([A-E])\)?(?:[.):\s]|$)", first_line, re.IGNORECASE)
     if m2 and m2.group(1).upper() in valid_keys:
         return m2.group(1).upper()
@@ -83,17 +123,37 @@ def verify_claims_against_evidence(answer: str, evidence_texts: list[str]) -> li
     claims = split_claims(answer)
     ev_joined = " ".join(evidence_texts).lower()
     ev_words = set(_WORD_RE.findall(ev_joined)) - _STOPWORDS
-    ev_nums = {_canon_num(n) for n in _NUMBER_RE.findall(ev_joined)}
+    ev_nums = _expand_unit_nums(ev_joined)
+    ev_sents = [
+        (s_words, bool(_NEG_RE.search(sent)))
+        for txt in evidence_texts
+        for sent in _SENT_SPLIT.split(txt or "")
+        if (s_words := (set(_WORD_RE.findall(sent.lower())) - _STOPWORDS))
+    ]
 
     results: list[dict] = []
     for c in claims:
         c_no_cite = _CITE_RE.sub("", c).lower()
         c_words = set(_WORD_RE.findall(c_no_cite)) - _STOPWORDS
         c_nums = {_canon_num(n) for n in _NUMBER_RE.findall(c_no_cite)}
+        c_neg = bool(_NEG_RE.search(c_no_cite))
 
         nums_ok = all(n in ev_nums for n in c_nums) if c_nums else True
         overlap = len(c_words & ev_words) / max(len(c_words), 1)
-        grounded = bool(ev_joined.strip() and nums_ok and (overlap >= 0.35 or (bool(c_nums) and overlap >= 0.2)))
+        neg_conflict = False
+        if c_words and ev_sents:
+            best_overlap, best_neg = max(
+                ((len(c_words & sw) / len(c_words), s_neg) for sw, s_neg in ev_sents),
+                key=lambda pair: pair[0],
+            )
+            if best_overlap >= 0.45 and c_neg != best_neg:
+                neg_conflict = True
+        grounded = bool(
+            ev_joined.strip()
+            and nums_ok
+            and not neg_conflict
+            and (overlap >= 0.35 or (bool(c_nums) and overlap >= 0.2))
+        )
         results.append({
             "text": c,
             "grounded": grounded,

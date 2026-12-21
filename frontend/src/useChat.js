@@ -159,7 +159,7 @@ export default function useChat({ location, model }) {
     abortRef.current?.abort();
   }, []);
 
-  async function runTurn(history, { forceWeb = false } = {}) {
+  async function runTurn(history, { forceWeb = false, forceNew = false } = {}) {
     const assistantIdx = history.length;
     liveStartIdxRef.current = Math.min(liveStartIdxRef.current, Math.max(0, history.length - 1));
     const controller = new AbortController();
@@ -184,7 +184,7 @@ export default function useChat({ location, model }) {
           use_rag: forceWeb ? false : useRag,
           use_tools: forceWeb ? false : useTools,
           use_web: forceWeb,
-          chat_id: activeChatId || "new",
+          chat_id: forceNew ? "new" : activeChatId || "new",
         },
         {
           status: (d) => setStatusText(d.detail || d.stage || ""),
@@ -235,6 +235,17 @@ export default function useChat({ location, model }) {
     await runTurn([...messages, { role: "user", content }]);
   }
 
+  async function askFresh(text) {
+    const content = (text || "").trim();
+    if (!content || streaming) return;
+    liveStartIdxRef.current = 0;
+    setActiveChatId(null);
+    setActiveTitle("New chat");
+    setStatusText("");
+    writeActiveId(null);
+    await runTurn([{ role: "user", content }], { forceNew: true });
+  }
+
   async function regenerate() {
     if (streaming || messages.length < 2) return;
     const trimmed = messages[messages.length - 1]?.role === "assistant" ? messages.slice(0, -1) : messages;
@@ -269,6 +280,7 @@ export default function useChat({ location, model }) {
     togglePin,
     removeChat,
     send,
+    askFresh,
     regenerate,
     searchWeb,
     stop,

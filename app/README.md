@@ -9,7 +9,7 @@ the speed in a side panel.
 
 ```bash
 brew install llama.cpp                     # gives the llama-server command (Mac; Linux/Windows: see llama.cpp releases)
-cd Cosmothon-Hack-Jack
+cd <repo-dir>
 uv venv --python 3.12 .venv-app && source .venv-app/bin/activate
 uv pip install -r app/requirements.txt
 hf auth login                              # paste your HF token (the model and catalogs are private)

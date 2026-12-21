@@ -11,8 +11,10 @@ Each result keeps the chunk fields plus:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import threading
 from functools import lru_cache
 from pathlib import Path
 
@@ -49,6 +51,8 @@ class Retriever:
         self.index = faiss.read_index(str(self.rag_dir / "index.faiss"))
         self.offsets = np.load(self.rag_dir / "chunks.offsets.npy")
         self.chunks_path = self.rag_dir / "chunks.jsonl"
+        self._chunks_lock = threading.Lock()
+        self._chunks_file = self.chunks_path.open("rb")
         device = "cuda" if torch.cuda.is_available() else "cpu"
         self.model = SentenceTransformer(self.embed_model_name, device=device)
 
@@ -75,9 +79,23 @@ class Retriever:
         prompt = f"{BGE_QUERY_PREFIX}{q}" if "bge" in self.embed_model_name.lower() else q
         return self.model.encode([prompt], normalize_embeddings=True, convert_to_numpy=True).astype("float32")
 
-    def _read_chunk(self, f, idx: int) -> dict:
-        f.seek(int(self.offsets[idx]))
-        return json.loads(f.readline().decode("utf-8"))
+    def close(self) -> None:
+        with self._chunks_lock:
+            fh = getattr(self, "_chunks_file", None)
+            if fh is not None and not fh.closed:
+                fh.close()
+                self._chunks_file = None
+
+    def __del__(self) -> None:
+        with contextlib.suppress(OSError, AttributeError):
+            self.close()
+
+    def _read_chunk(self, idx: int) -> dict:
+        with self._chunks_lock:
+            if self._chunks_file is None or self._chunks_file.closed:
+                self._chunks_file = self.chunks_path.open("rb")
+            self._chunks_file.seek(int(self.offsets[idx]))
+            return json.loads(self._chunks_file.readline().decode("utf-8"))
 
     def retrieve(self, query: str, k: int = 5) -> list[dict]:
         q = (query or "").strip()
@@ -101,18 +119,17 @@ class Retriever:
             picked = rrf_fuse([dense_rank, bm25_rank], k_eff)
 
         results: list[dict] = []
-        with open(self.chunks_path, "rb") as f:
-            for idx, rrf in picked:
-                rec = self._read_chunk(f, idx)
-                cos = dense.get(idx)
-                if cos is None:  # found only by BM25: report its real cosine similarity too
-                    cos = float(self.index.reconstruct(idx) @ vec[0])
-                rec["score"] = round(cos, 4)
-                rec["bm25_score"] = round(bm25[idx], 4) if idx in bm25 else None
-                if rrf is not None:
-                    rec["rrf_score"] = round(rrf, 5)
-                rec["retrieval"] = self.mode
-                results.append(rec)
+        for idx, rrf in picked:
+            rec = self._read_chunk(idx)
+            cos = dense.get(idx)
+            if cos is None:  # found only by BM25: report its real cosine similarity too
+                cos = float(self.index.reconstruct(idx) @ vec[0])
+            rec["score"] = round(cos, 4)
+            rec["bm25_score"] = round(bm25[idx], 4) if idx in bm25 else None
+            if rrf is not None:
+                rec["rrf_score"] = round(rrf, 5)
+            rec["retrieval"] = self.mode
+            results.append(rec)
         return results
 
 
