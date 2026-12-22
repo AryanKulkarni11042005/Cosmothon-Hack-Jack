@@ -1,0 +1,105 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "sky_now",
+      "description": "What is in the sky at a place and time: Sun, Moon, planets, bright stars.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "lat": {
+            "type": "number"
+          },
+          "lon": {
+            "type": "number"
+          },
+          "datetime": {
+            "type": "string",
+            "description": "ISO 8601 with UTC offset; omit for now"
+          }
+        },
+        "required": [
+          "lat",
+          "lon"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "scope_calc",
+      "description": "Telescope and camera maths: magnification, field of view, exit pupil, limiting magnitude, 500 rule.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "aperture_mm": {
+            "type": "number"
+          },
+          "focal_length_mm": {
+            "type": "number"
+          },
+          "eyepiece_mm": {
+            "type": "number"
+          },
+          "crop_factor": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "aperture_mm",
+          "focal_length_mm"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "catalog",
+      "description": "Deep-sky object or named star facts, e.g. M42, Betelgeuse. Not planets.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "identify",
+      "description": "What is near where the user points now: Moon, planets, stars, deep-sky objects.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "alt_deg": {
+            "type": "number"
+          },
+          "az_deg": {
+            "type": "number",
+            "description": "0 = north, 90 = east"
+          },
+          "lat": {
+            "type": "number"
+          },
+          "lon": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "alt_deg",
+          "az_deg",
+          "lat",
+          "lon"
+        ]
+      }
+    }
+  }
+]

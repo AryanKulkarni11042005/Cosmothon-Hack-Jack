@@ -1,0 +1,1 @@
+"""Quasar FastAPI backend package."""

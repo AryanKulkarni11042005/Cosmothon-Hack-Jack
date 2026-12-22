@@ -1,0 +1,16 @@
+{
+  "name": "Quasar",
+  "short_name": "Quasar",
+  "description": "Offline astronomy assistant for planets, stars, tonight's sky and telescopes.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#06050c",
+  "theme_color": "#06050c",
+  "icons": [
+    {
+      "src": "/quasar-logo.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg"
+    }
+  ]
+}

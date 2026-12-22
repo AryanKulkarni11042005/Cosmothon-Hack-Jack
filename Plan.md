@@ -17,10 +17,10 @@ User question
 Fine-tuned small model (Qwen3.5, GGUF Q4)
      │  decides which path to take
      ├── Fact question     → RAG: search our cleaned corpus (FAISS)
-     ├── "Tonight's sky"   → tool: sky_now(lat, lon, time)      [Skyfield]
+     ├── "Tonight's sky"   → tool: sky_now(lat, lon, datetime)  [Skyfield]
      ├── Telescope maths   → tool: scope_calc(...)
      ├── Object lookup     → tool: catalog("M42")
-     └── "What's that?"    → tool: identify(alt, az, ...)       [Point & Ask]
+     └── "What's that?"    → tool: identify(alt, az, lat, lon)  [Point & Ask]
      │
      ▼
 Grounded answer + sources, or "I'm not sure"
@@ -39,15 +39,16 @@ We train **two sizes on the same data with the same settings**, so the only diff
 | Base model | `Qwen/Qwen3.5-0.8B` | `Qwen/Qwen3.5-2B` |
 | Target devices | **Phone + PC** | **PC** |
 | Expected GGUF size (Q4_K_M) | ~0.6 GB | ~1.5 GB |
-| LoRA training VRAM (bf16/fp16 LoRA, Unsloth) | ~3 GB | ~5 GB |
-| Where it trains | **Local 4 GB GPU** (tight but fits) | **Kaggle / Colab T4 (16 GB)**, since it doesn't fit 4 GB |
+| LoRA training VRAM (bf16 LoRA, Unsloth) | ~3 GB | ~5 GB |
+| Where it trains | **Local RTX 3050 4 GB (bf16)** | **GCP VM, 1× NVIDIA L4 24 GB (bf16)** |
 
 ### Hardware notes (important)
 
-- **4 GB VRAM can't train the 2B.** Unsloth puts bf16 LoRA on Qwen3.5-2B at ~5 GB, and **QLoRA (4-bit) is not recommended for Qwen3.5** because of higher quantization error. So the 2B trains on a free Kaggle (2×T4, ~30 GPU-h/week) or Colab T4. The local 4 GB GPU is still useful for running and testing the 2B GGUF.
-- **RTX 20-series (Turing) has no bf16 support.** On a 20-series card (and on T4s, which are also Turing), train in **fp16** mixed precision. On a 30-series card (Ampere), use **bf16**. Unsloth picks this automatically if we use `bf16=is_bf16_supported(), fp16=not is_bf16_supported()`.
-- On 4 GB for the 0.8B: batch size 1, gradient accumulation 16, `use_gradient_checkpointing="unsloth"`, max sequence length 1024–2048. If it runs out of memory, lower the sequence length first.
-- Qwen3.5 needs **transformers v5**. The first training steps on T4/Turing can look slow while Qwen3.5's custom kernels compile. That's normal.
+- **Quasar (2B) trains on a GCP Compute Engine VM** (`instance-20261209-182822`: g2-standard-4, 1× NVIDIA L4 24 GB, asia-southeast1-c, 100 GB disk, Deep Learning on Linux image with PyTorch + CUDA 12; stopped when not in use), headless via `training/gcp/run_train.sh`; step-by-step in `training/gcp/README.md`. **Quasar-Mini (0.8B) trains on the local RTX 3050 4 GB.** Settings and data are identical (DECISIONS D36).
+- **Both GPUs support bf16** (L4 is Ada, RTX 3050 is Ampere), so both models train in **bf16** and the precision is the same for both: only model size differs, which strengthens the comparison. 4 GB can't fit the 2B (bf16 LoRA ≈ 5 GB), and **QLoRA (4-bit) is not recommended for Qwen3.5** because of higher quantization error.
+- **Kaggle T4 is a fallback only.** The T4 (Turing) has no bf16, so Unsloth trains Qwen3.5 in **float32** there (fp16 gives NaN gradients in its GDN layers): slower, more memory, and a precision mismatch with the bf16 runs (D33).
+- On 4 GB (0.8B): batch size 1, gradient accumulation 16, `use_gradient_checkpointing="unsloth"`; measured 2.37 GB reserved at 3072 tokens. If a smoke test runs out of memory, lower its sequence length (1024) and note it. Real runs never use smaller settings: if the 0.8B doesn't fit locally, it moves to the L4.
+- Qwen3.5 needs **transformers v5**. The first training step is slower while Qwen3.5's custom kernels compile (measured on the RTX 3050: 54 s, then 41 s per step). That's normal.
 - If Unsloth won't install natively on Windows, use **WSL2**.
 
 ---
@@ -56,11 +57,11 @@ We train **two sizes on the same data with the same settings**, so the only diff
 
 | Item | Count |
 |---|---|
-| Clean corpus (`corpus_clean.jsonl`) | **163,826 docs, ~169.5M tokens** |
+| Clean corpus (`corpus_clean.jsonl`) | **163,433 docs, ~169.3M tokens** |
 | ↳ ORBIT (filtered FineWeb-Edu astronomy) | 121,731 docs (86% of tokens) |
-| ↳ Wikipedia | 9,499 |
+| ↳ Wikipedia | 9,449 |
 | ↳ arXiv astro-ph abstracts (2020+) | 29,966 |
-| ↳ NASA science pages | 2,630 |
+| ↳ NASA science pages | 2,287 |
 | General chat mix (smol-smoltalk) | 1,000 conversations |
 | Bright stars (mag ≤ 3.5, HYG) | 291 (189 named) |
 | Deep-sky objects (OpenNGC) | 520 (109 Messier + 410 NGC) |
@@ -83,7 +84,7 @@ All decisions and their reasons are in `DECISIONS.md`. Read it before changing a
 1. **Everyone uses data release v1.** Don't re-fetch or re-clean. If something in the data looks wrong, report it, and we'll fix it once and publish v2.
 2. **Eval data stays isolated.** `v1_eval` is only opened by whoever runs evaluation. Nobody generating training data should have the eval questions open. Any generated training data gets checked against `eval_fingerprints.json` before training.
 3. **Same SFT data and same hyperparameters for both models.** Otherwise the comparison means nothing.
-4. **Commit code, never data or model weights.** Weights and datasets go to the team's private Hugging Face repos or Drive, versioned (`v1`, `v2`…), never overwritten.
+4. **Commit code, never data or model weights.** Weights and datasets go to the team's private Hugging Face repos, versioned (`v1`, `v2`…), never overwritten.
 5. **Every result needs a number and the command that produced it.** "It works better" isn't a result.
 6. **Log every training run**: config, data version, git commit, final loss, eval scores. A simple `runs.md` table is enough.
 
@@ -104,14 +105,14 @@ All decisions and their reasons are in `DECISIONS.md`. Read it before changing a
 
 ### Step 2: Tools
 
-Each tool has a fixed JSON input and output schema, written down in `CONTRACTS.md` before anyone builds against it.
+Each tool has a fixed JSON input and output schema, frozen as `tools_v1` in `CONTRACTS.md` (single copy: `contracts/tools_v1.json`). Training and inference use exactly that file.
 
 | Tool | What it does | Data |
 |---|---|---|
-| `sky_now(lat, lon, datetime)` | Visible planets, Moon phase, rise/set times, bright objects above the horizon | Skyfield + de421 |
-| `scope_calc(aperture, focal_length, eyepiece, ...)` | Magnification, true field of view, limiting magnitude, max useful magnification, "500 rule" exposure time | Formulas |
-| `catalog(name)` | Facts and position for Messier/NGC objects, planets and named stars | OpenNGC + HYG |
-| `identify(alt, az, lat, lon, datetime)` | Nearest bright objects to where the phone points (Point & Ask) | Skyfield + HYG |
+| `sky_now(lat, lon, datetime?)` | Sun, Moon phase and position, visible planets, bright stars above the horizon | Skyfield + de421 |
+| `scope_calc(aperture_mm, focal_length_mm, eyepiece_mm?, crop_factor?)` | Magnification, true field of view, exit pupil, limiting magnitude, max useful magnification, "500 rule" exposure time | Formulas |
+| `catalog(name)` | Facts and position for Messier/NGC objects and named stars (planets go to `sky_now`) | OpenNGC + HYG |
+| `identify(alt_deg, az_deg, lat, lon)` | Nearest Moon, planets, bright stars and deep-sky objects to where the phone points, right now (Point & Ask) | Skyfield + de421 + HYG + OpenNGC |
 
 Tools must be **deterministic and unit-tested**. These are the answers we can guarantee are correct.
 
@@ -122,7 +123,7 @@ Tools must be **deterministic and unit-tested**. These are the answers we can gu
 | Type | Share | What it teaches |
 |---|---|---|
 | Grounded Q&A | ~60% | Answer from a retrieved chunk, **in beginner language**, citing the source |
-| Tool-call conversations | ~20% | When and how to call `sky_now` / `scope_calc` / `catalog` / `identify`, using **Qwen3.5's native XML tool-call format** with real tool outputs |
+| Tool-call conversations | ~20% | When and how to call `sky_now` / `scope_calc` / `catalog` / `identify`, using **Qwen3.5's native XML tool-call format** with real tool outputs (format: `CONTRACTS.md`) |
 | Multi-turn follow-ups | ~10% | Carrying context ("Can I see *it* tonight?") over 2–3 turns |
 | "I don't know" | ~10% | Saying so when the context doesn't contain the answer, which lowers hallucination |
 | + General chat | ~500–1,000 rows of smol-smoltalk | Protects normal chat ability (naive domain fine-tuning has made earlier astronomy models *worse* than their base) |
@@ -141,20 +142,20 @@ Run the eval on **untouched** Qwen3.5-0.8B and Qwen3.5-2B. Without a baseline, w
 
 ### Step 5: Fine-tuning
 
-Same settings for both models. Only the base model and the precision (fp16/bf16, depending on GPU) differ.
+Same settings and the same precision (bf16) for both models. Only the base model (and the GPU it runs on) differ.
 
 | Setting | Value |
 |---|---|
-| Method | **LoRA in bf16/fp16 (not QLoRA)** with Unsloth |
+| Method | **LoRA in bf16 (not QLoRA)** with Unsloth |
 | LoRA rank / alpha / dropout | r = 16, alpha = 16, dropout = 0 |
 | Target modules | q, k, v, o, gate, up, down projections |
 | Learning rate | 2e-4, cosine schedule, ~3% warmup |
 | Epochs | 2 (stop early if validation loss rises) |
 | Effective batch | 16 (batch 1 × gradient accumulation 16) |
-| Max sequence length | 2048 (drop to 1024 on 4 GB if out of memory, and note it) |
+| Max sequence length | 3072 or 2048, decided by the memory probe on the L4 (DECISIONS D34), same for both; the 1024 fallback is for smoke tests only |
 | Loss | **On assistant tokens only** (don't train on the user/tool text) |
 | Thinking mode | Off (Qwen3.5 small models default to off; keep it that way) |
-| Checkpoints | Every ~200 steps, saved off the machine (Kaggle/Colab sessions can disconnect) |
+| Checkpoints | Every ~200 steps, pushed to the HF model repo (a VM or session can stop; runs resume from the last one) |
 
 **After training, sanity-check before anything else:** chat with it for 10 minutes. Does it still say hello normally? Does it call tools? Does it say "I'm not sure" when it should?
 
@@ -227,7 +228,7 @@ Adjust the dates to our actual deadline. The order matters more than the exact h
 |---|---|---|
 | **Tonight** | RAG index built; tools working and tested; `CONTRACTS.md` written; baselines run on both base models; SFT generation started on Kaggle/Colab | recall@5 reported; baseline scores in `runs.md` |
 | **Day 2, morning** | `sft_v1` finished, quality-checked, decontaminated, published | row counts + decontamination report |
-| **Day 2, daytime** | **Both models training in parallel** (0.8B local, 2B on Kaggle/Colab); FastAPI + React skeleton running against the *base* GGUF | training loss curves; app answers a question end to end |
+| **Day 2, daytime** | **Both models training in parallel**: 2B on the GCP L4 VM, 0.8B on the local RTX 3050; FastAPI + React skeleton running against the *base* GGUF | training loss curves; app answers a question end to end |
 | **Day 2, evening** | GGUF exports (Q4/Q8); swap fine-tuned models into the app; Point & Ask working | app runs on the fine-tuned models |
 | **Day 3, morning** | Full eval table for both models; size/speed benchmarks incl. phone | all tables filled |
 | **Day 3, midday** | **Feature freeze.** Only fixes from here | — |
@@ -239,8 +240,10 @@ Adjust the dates to our actual deadline. The order matters more than the exact h
 
 | Risk | Fallback |
 |---|---|
-| 0.8B runs out of memory on 4 GB | Lower max sequence length to 1024 → reduce LoRA rank to 8 → train on Kaggle too |
-| Kaggle/Colab session disconnects mid-training | Checkpoints every ~200 steps, saved to Drive/HF; resume from the last one |
+| Out of memory | Smoke test: lower max sequence length to 1024 → LoRA rank 8. Real run: move to the L4 (the 0.8B too), never to smaller settings (both models must share settings) |
+| VM stops or SSH drops mid-training | Run inside tmux; checkpoints every ~200 steps pushed to the HF model repo; rerun the same command to resume from the last one |
+| GCP: no L4 quota or `ZONE_RESOURCE_POOL_EXHAUSTED` | Request quota / retry, or another asia-southeast1 zone (`training/gcp/README.md`); last resort Kaggle T4 (float32, so note the precision difference) |
+| GPU VM left running | Budget alert; `run_train.sh --shutdown` powers the VM off after the run; delete the VM when done |
 | SFT generation too slow | Ship with ~3,000 high-quality examples instead of 8,000; quality matters more than volume for LoRA |
 | Fine-tuned model is worse than base on general chat | More smol-smoltalk in the mix, fewer epochs, lower learning rate |
 | Tool calls not parsed by llama-server | Check `--jinja` and `--reasoning off`; confirm training used Qwen3.5's native XML tool format |

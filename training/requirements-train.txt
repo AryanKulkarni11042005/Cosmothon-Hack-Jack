@@ -1,0 +1,18 @@
+# Quasar training: exact versions for every training machine (both models install from this file; CLAUDE.md rule 3).
+# Used by notebooks/train_quasar.ipynb (Kaggle and Linux GPU VMs) and training/gcp/run_train.sh (GCP L4 VM).
+#
+# Frozen 2026-12-09 from the resolved versions of the local smoke run (RTX 3050, commit 3e581f4), which resolved
+# from Unsloth's documented install (`pip install --upgrade --force-reinstall --no-cache-dir unsloth unsloth_zoo`).
+#
+# torch / torchvision / torchaudio are NEVER installed from here: every install keeps the machine image's own
+# build (passed to pip as constraints). The local run was on Windows (torch 2.14.1+cu130, triton-windows, a Windows
+# xformers build), so torch / xformers / triton are not copied from it. The first GCP VM run prints its Linux
+# versions; they get recorded below (as a comment for torch, as pins for xformers / triton if pip installs them).
+unsloth==2026.12.5
+unsloth_zoo==2026.12.4
+transformers==5.17.0
+trl==1.15.0
+peft==0.22.0
+accelerate==1.16.0
+datasets==4.8.5
+bitsandbytes==0.50.2

@@ -1,0 +1,72 @@
+services:
+  llama-server:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data/models/gguf:/models:ro
+    command:
+      - -m
+      - /models/quasar-2b-Q4_K_M.gguf
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --alias
+      - quasar-2b
+      - --jinja
+      - --reasoning
+      - "off"
+      - -c
+      - "8192"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  llama-server-mini:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    ports:
+      - "8081:8081"
+    volumes:
+      - ./data/models/quasar-mini/v1/gguf:/models:ro
+    command:
+      - -m
+      - /models/quasar-mini-0.8b-v1.Q4_K_M.gguf
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8081"
+      - --alias
+      - quasar-mini-0.8b
+      - --jinja
+      - --reasoning
+      - "off"
+      - -c
+      - "8192"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8081/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  backend:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - QUASAR_LLM_URL=http://llama-server:8080/v1
+      - QUASAR_MODEL_NAME=quasar-2b
+      - TAVILY_API_KEY=${TAVILY_API_KEY:-}
+      - QUASAR_MINI_LLM_URL=http://llama-server-mini:8081/v1
+      - QUASAR_ALLOWED_ORIGINS=${QUASAR_ALLOWED_ORIGINS:-http://127.0.0.1:8000,http://localhost:8000}
+    depends_on:
+      llama-server:
+        condition: service_started
+      llama-server-mini:
+        condition: service_started
