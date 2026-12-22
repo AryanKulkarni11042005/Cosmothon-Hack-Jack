@@ -35,8 +35,9 @@ FINGERPRINTS_PATH = Path(
 
 CORPUS_CLEAN_PATH = DATA_V1_DIR / "corpus_clean.jsonl"
 GENERAL_CHAT_PATH = DATA_V1_DIR / "general_chat.jsonl"
-BRIGHT_STARS_PATH = DATA_V1_DIR / "bright_stars.csv"
-DEEP_SKY_PATH = DATA_V1_DIR / "deep_sky.csv"
+CATALOG_CSV_DIR = Path(os.getenv("QUASAR_CATALOG_CSV_DIR", Path(__file__).resolve().parent / "tools" / "csv"))
+BRIGHT_STARS_PATH = Path(os.getenv("QUASAR_BRIGHT_STARS_PATH", CATALOG_CSV_DIR / "bright_stars.csv"))
+DEEP_SKY_PATH = Path(os.getenv("QUASAR_DEEP_SKY_PATH", CATALOG_CSV_DIR / "deep_sky.csv"))
 
 SKYFIELD_DIR = Path(os.getenv("QUASAR_SKYFIELD_DIR", REPO_ROOT / "data" / "skyfield"))
 RAG_DIR = Path(os.getenv("QUASAR_RAG_DIR", REPO_ROOT / "data" / "rag"))
